@@ -10,6 +10,7 @@ namespace MechJebTweaks
         private void Start()
         {
             Settings.Load();
+            TechTreeFeatures.Apply();
 
             if (Settings.WarpGuardEnabled)
                 WarpPatch.Apply();
@@ -25,6 +26,12 @@ namespace MechJebTweaks
                 Landing.ThrustCapPatch.Apply();
             else
                 Log.Info("thrust cap disabled in Settings.cfg");
+
+            Ascent.OverheatGuard.Apply();
+            Ascent.AscentProfiles.Apply();
+            Ascent.AscentRanges.Apply();
+            Ascent.RadiatorControl.Apply();
+            Ascent.AscentUnlock.Apply();
 
             try
             {
@@ -45,6 +52,7 @@ namespace MechJebTweaks
         {
             GameEvents.onVesselWasModified.Add(OnVesselEvent);
             GameEvents.onVesselChange.Add(OnVesselEvent);
+            GameEvents.onStageActivate.Add(OnStage);
             ThrustTracker.Invalidate();
         }
 
@@ -52,14 +60,23 @@ namespace MechJebTweaks
         {
             GameEvents.onVesselWasModified.Remove(OnVesselEvent);
             GameEvents.onVesselChange.Remove(OnVesselEvent);
+            GameEvents.onStageActivate.Remove(OnStage);
+            Ascent.RangeRunner.Restore("leaving the flight scene");
+            Ascent.AscentRanges.SaveIfDirty(true);
         }
 
         private void FixedUpdate()
         {
             if (Settings.WarpGuardEnabled)
                 ThrustTracker.Sample(FlightGlobals.ActiveVessel);
+            Ascent.RangeRunner.Tick(FlightGlobals.ActiveVessel);
+            Ascent.RadiatorControl.Tick(FlightGlobals.ActiveVessel);
         }
 
         private void OnVesselEvent(Vessel vessel) => ThrustTracker.Invalidate();
+
+        // GameEvents keeps the handler's target: a static method (no target) throws NullReferenceException in EventData.Add
+        // (seen in KSP.log at every flight scene load) and the stage event was never subscribed — an instance method wraps it.
+        private void OnStage(int stage) => Ascent.RangeRunner.OnStage(stage);
     }
 }

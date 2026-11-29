@@ -35,6 +35,8 @@ namespace MechJebTweaks.Landing
             public bool Checked;
             public PartModule Controller;
             public BaseField Threshold;
+            public FieldInfo JetMode;
+            public bool? LastJet;
             public float PassportThrust;
             public double LearnedVacuumThrust;
             public bool CapLogged;
@@ -73,6 +75,20 @@ namespace MechJebTweaks.Landing
                 if (!memory.Checked)
                     Inspect(e, memory);
                 if (memory.Controller == null)
+                    return;
+
+                // Air-breathing mode: thrust grows several times with speed (velocity curve) and is exactly
+                // throttle × MechJeb's own figure, so MechJeb is right and neither the passport (a rocket-mode
+                // figure) nor a measurement from another speed may cap it. Measured 2026-10-18 on the Phoenix:
+                // the 490 kN passport cap held MechJeb at 32.7 m/s² while the engines could give 120.
+                bool jet = IsJetMode(memory);
+                if (memory.LastJet != jet)
+                {
+                    memory.LastJet = jet;
+                    Log.Info($"thrust cap: {e.part.partInfo?.title} on {e.vessel?.vesselName}: " +
+                             (jet ? "air-breathing mode, cap off" : "rocket mode, cap on"));
+                }
+                if (jet)
                     return;
 
                 float flow = e.maxFuelFlow;
@@ -149,6 +165,12 @@ namespace MechJebTweaks.Landing
             if (memory.Controller == null)
                 return;
             memory.Threshold = memory.Controller.Fields["pressureThreshold"];
+            memory.JetMode = AccessTools.Field(memory.Controller.GetType(), "_currentPropellantIsJet");
+            if (memory.JetMode == null || memory.JetMode.FieldType != typeof(bool))
+            {
+                memory.JetMode = null;
+                Log.Warning($"thrust cap: no _currentPropellantIsJet in {memory.Controller.GetType().Name}, air-breathing mode not recognised");
+            }
 
             Part prefab = e.part.partInfo?.partPrefab;
             int index = e.part.Modules.IndexOf(e);
@@ -157,6 +179,18 @@ namespace MechJebTweaks.Landing
             Log.Info($"thrust cap: watching {e.part.partInfo?.title} ({e.engineID}) on {e.vessel?.vesselName}, passport thrust {memory.PassportThrust:F1} kN" +
                      (memory.Threshold == null ? ", no pressureThreshold field (atmosphere not accounted)" : string.Empty));
         }
+
+        /// <summary>For the flight recorder: what the fix knows about an engine, or null if it does not touch it.</summary>
+        public static string Describe(ModuleEngines e)
+        {
+            if (e == null || !Engines.TryGetValue(e, out Memory memory) || memory.Controller == null)
+                return null;
+            return $"cap learned={memory.LearnedVacuumThrust:F1} passport={memory.PassportThrust:F1} pthr={PressureThreshold(memory):F1}kN";
+        }
+
+        /// <summary>True while the KSPIE nozzle burns intake air (its own flag, switched with the propellant).</summary>
+        private static bool IsJetMode(Memory memory) =>
+            memory.JetMode != null && memory.JetMode.GetValue(memory.Controller) is bool jet && jet;
 
         /// <summary>KSPIE's thrust loss to the outside pressure, kN (0 in vacuum or when unknown).</summary>
         private static double PressureThreshold(Memory memory)

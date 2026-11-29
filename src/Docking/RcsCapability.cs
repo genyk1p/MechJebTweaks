@@ -29,6 +29,10 @@ namespace MechJebTweaks.Docking
 
         public bool Any => Back > 0;
 
+        /// <summary>Weakest of all six directions, m/s² (0 when RCS cannot push some way).</summary>
+        public double Weakest =>
+            Math.Min(Math.Min(Math.Min(Positive.x, Negative.x), Math.Min(Positive.y, Negative.y)), Math.Min(Positive.z, Negative.z));
+
         public static RcsCapability Measure(Vessel vessel) =>
             Measure(vessel.parts, vessel.ReferenceTransform, vessel.totalMass);
 

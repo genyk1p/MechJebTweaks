@@ -94,6 +94,16 @@ namespace MechJebTweaks.Recorder
             {
                 _nextLine = Time.unscaledTime + (float)Math.Max(0.1, Settings.RecorderLogInterval);
                 WriteStatusLine(active);
+                WriteEngineLines(active);
+                string aero = AeroProbe.Describe(active);
+                if (aero != null)
+                    Write(aero);
+                if (Settings.LandingEnabled)
+                {
+                    string land = Landing.LandingPrediction.Describe(active);
+                    if (land != null)
+                        Write(land);
+                }
                 WriteDockingLine(active);
                 _maxTranslation = 0;
             }
@@ -116,7 +126,9 @@ namespace MechJebTweaks.Recorder
             // MechJeb's own idea of the available thrust (what its landing and burn planning use).
             MechJebCore core = v.GetMasterMechJeb();
             VesselState mjState = core?.VesselState;
-            string mjThrust = mjState != null ? $" mjmax={mjState.thrustAvailable:F1}kN" : string.Empty;
+            string mjThrust = mjState != null
+                ? $" mjmax={mjState.thrustAvailable:F1}kN | hdg={mjState.vesselHeading.Value:F1} pitch={mjState.vesselPitch.Value:F1} roll={mjState.vesselRoll.Value:F1}°"
+                : string.Empty;
             // MechJeb's aim and how fast the vessel turns: its node executor warps only below 1° and 0.001 rad/s.
             if (core != null && core.Attitude != null && core.Attitude.Enabled)
                 mjThrust += $" | aim off={core.Attitude.attitudeAngleFromTarget():F2}° w={v.angularVelocity.magnitude:F4}rad/s";
@@ -127,6 +139,8 @@ namespace MechJebTweaks.Recorder
                           $"v={v.obt_speed:F1} srf={v.srfSpeed:F1} vs={v.verticalSpeed:F1}m/s | warp {warp}{(v.packed ? " packed" : "")} | " +
                           $"SAS {SasText(v)} RCS {(v.ActionGroups[KSPActionGroup.RCS] ? "on" : "off")} in={_maxTranslation:F2} | " +
                           $"throttle={v.ctrlState.mainThrottle:F2} thrust={thrust:F1}kN{mjThrust} | mj=[{string.Join(",", _lastModules.OrderBy(n => n))}]";
+
+            line += KspieHeat(v);
 
             if (v.targetObject != null && v.ReferenceTransform != null && v.targetObject.GetTransform() != null)
             {
@@ -141,6 +155,118 @@ namespace MechJebTweaks.Recorder
             }
 
             Write(line);
+        }
+
+        /// <summary>
+        /// While any engine burns: the vessel's real thrust acceleration against MechJeb's idea of it and which
+        /// MechJeb throttle limiter is on, then a line per burning engine — real thrust, the thrust MechJeb
+        /// computes from it (maxFuelFlow × flowMultiplier × Isp × g, before the thrust cap) and, for KSPIE thermal
+        /// engines, the controller's inner state (spool, velocity curve, throttle mapping).
+        /// </summary>
+        private void WriteEngineLines(Vessel v)
+        {
+            List<ModuleEngines> burning = v.FindPartModulesImplementing<ModuleEngines>()
+                .Where(e => e.EngineIgnited && (e.currentThrottle > 0 || e.finalThrust > 0)).ToList();
+            if (burning.Count == 0)
+                return;
+
+            double mass = v.totalMass;
+            double thrust = burning.Sum(e => (double)e.finalThrust);
+            string line = $"engines: mass={mass:F2}t thrust={thrust:F1}kN acc={(mass > 0 ? thrust / mass : 0):F2}m/s² " +
+                          $"q={v.dynamicPressurekPa:F2}kPa mach={v.mach:F2} atm={v.staticPressurekPa / 101.325:F3}";
+            MechJebCore core = v.GetMasterMechJeb();
+            if (core?.VesselState != null)
+                line += $" | mj acc min={core.VesselState.minThrustAccel:F2} max={core.VesselState.maxThrustAccel:F2}";
+            if (core?.Thrust != null)
+                line += $" limiter={core.Thrust.Limiter} limit={core.Thrust.ThrottleLimit:F3} target={core.Thrust.TargetThrottle:F3}";
+            if (Ascent.OverheatGuard.Enabled)
+            {
+                if (Ascent.OverheatGuard.LastVessel != v)
+                    Ascent.OverheatGuard.Measure(v);
+                line += $" | heat {Ascent.OverheatGuard.HottestText()} cap={Ascent.OverheatGuard.Cap(Ascent.OverheatGuard.HottestRatio):F3}" +
+                        (Ascent.OverheatGuard.Limiting ? " LIMITING" : string.Empty);
+            }
+            Write(line);
+
+            for (int i = 0; i < burning.Count; i++)
+            {
+                ModuleEngines e = burning[i];
+                double isp = e.atmosphereCurve.Evaluate((float)e.part.staticPressureAtm);
+                double raw = e.maxFuelFlow * e.flowMultiplier * isp * e.g * e.thrustPercentage / 100.0;
+                string engine = $"engine {i + 1} {e.part.partInfo?.name}: thr={e.currentThrottle:F3} F={e.finalThrust:F1}kN " +
+                                $"mjraw={raw:F1}kN flow={e.maxFuelFlow:G4} fm={e.flowMultiplier:F3} isp={isp:F0} " +
+                                $"vel={e.useVelCurve} atmc={e.useAtmCurve}" + (e.flameout ? " FLAMEOUT" : string.Empty);
+                string cap = Landing.ThrustCapPatch.Describe(e);
+                if (cap != null)
+                    engine += " | " + cap;
+                PartModule controller = ThermalController(e.part);
+                if (controller != null)
+                    engine += " | ie " + string.Join(" ", KspieFields.Select(name => $"{name}={FieldText(controller, name)}"));
+                Write(engine);
+            }
+        }
+
+        /// <summary>
+        /// KSPIE heat state: each reactor's part temperature against its maximum, the vessel's WasteHeat fill and the
+        /// deployable radiators. A pebble bed reactor overheated on wolf_cree_kerbin (2026-10-18) with none of this in
+        /// the log. Empty without KSPIE parts.
+        /// </summary>
+        private static string KspieHeat(Vessel v)
+        {
+            var parts = new List<string>();
+            foreach (Part part in v.parts)
+                foreach (PartModule module in part.Modules)
+                {
+                    bool reactor = false;
+                    for (Type t = module.GetType(); t != null && !reactor; t = t.BaseType)
+                        reactor = t.Name == "InterstellarReactor";
+                    if (!reactor)
+                        continue;
+                    parts.Add($"{part.partInfo?.name} T={part.temperature:F0}K ({(part.maxTemp > 0 ? part.temperature / part.maxTemp * 100 : 0):F0}%)");
+                    break;
+                }
+
+            PartResourceDefinition waste = PartResourceLibrary.Instance.GetDefinition("WasteHeat");
+            if (waste != null)
+            {
+                v.GetConnectedResourceTotals(waste.id, out double amount, out double max);
+                if (max > 0)
+                    parts.Add($"wasteheat={amount / max * 100:F0}%");
+            }
+            string radiators = Ascent.RadiatorControl.Describe(v);
+            if (radiators != null)
+                parts.Add(radiators);
+            return parts.Count == 0 ? string.Empty : " | " + string.Join(" ", parts);
+        }
+
+        private static readonly string[] KspieFields =
+        {
+            "_currentPropellantIsJet", "jetSpoolRatio", "vcurveAtCurrentVelocity", "atmosphereModifier",
+            "minThrottle", "delayedThrottle", "adjustedThrottle", "adjustedFuelFlowMult",
+            "expectedMaxThrust", "calculatedMaxThrust", "final_max_engine_thrust", "pressureThreshold",
+            "_maxISP", "current_isp", "reactor_power_received"
+        };
+
+        private static PartModule ThermalController(Part part)
+        {
+            foreach (string name in Settings.ThrustCapModules)
+                if (part.Modules.Contains(name))
+                    return part.Modules[name];
+            return null;
+        }
+
+        /// <summary>A KSPIE field by name, public or not; "?" if this KSPIE version has no such field.</summary>
+        private static string FieldText(PartModule module, string name)
+        {
+            System.Reflection.FieldInfo field = HarmonyLib.AccessTools.Field(module.GetType(), name);
+            object value = field?.GetValue(module);
+            switch (value)
+            {
+                case null: return "?";
+                case double d: return d.ToString("G4");
+                case float f: return f.ToString("G4");
+                default: return value.ToString();
+            }
         }
 
         /// <summary>Docking detail near a loaded target vessel: aiming of both vessels, RCS capability and use.</summary>
@@ -233,8 +359,13 @@ namespace MechJebTweaks.Recorder
             _lastWarpRate = TimeWarp.CurrentRate;
             _lastWarpMode = TimeWarp.WarpMode;
 
-            if (Recording)
-                Write($"warp -> {TimeWarp.CurrentRate:0.##}x {(TimeWarp.WarpMode == TimeWarp.Modes.HIGH ? "rails" : "physics")}");
+            if (!Recording)
+                return;
+            // Whether MechJeb's warp controller is warping to a time of its own (a warp target left set warps by itself).
+            MechJebCore core = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.GetMasterMechJeb() : null;
+            double warpTo = core?.Warp != null ? core.Warp.warpToUT : 0;
+            string by = warpTo > 0 ? $" (MechJeb warps to UT in {warpTo - Planetarium.GetUniversalTime():F0} s)" : string.Empty;
+            Write($"warp -> {TimeWarp.CurrentRate:0.##}x {(TimeWarp.WarpMode == TimeWarp.Modes.HIGH ? "rails" : "physics")}{by}");
         }
 
         private void OnVesselChange(Vessel vessel)

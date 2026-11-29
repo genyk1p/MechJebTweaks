@@ -38,6 +38,26 @@ namespace MechJebTweaks.Docking
         }
 
         /// <summary>
+        /// Open-loop translation command for a wanted acceleration (world axes): per reference axis its share of
+        /// the RCS acceleration available that way. Shares stock RCS would ignore (below DockingMinRcsCommand) are
+        /// left out rather than raised, so a long push does not drift sideways.
+        /// </summary>
+        public static Vector3d Push(Transform reference, Vector3d worldAcceleration, RcsCapability rcs)
+        {
+            Vector3 local = Quaternion.Inverse(reference.rotation) * (Vector3)worldAcceleration;
+            var command = new Vector3d();
+            for (int axis = 0; axis < 3; axis++)
+            {
+                double a = local[axis];
+                double available = a > 0 ? rcs.Positive[axis] : rcs.Negative[axis];
+                // A positive command pushes towards -axis.
+                double c = available > 0 ? -a / available : -Math.Sign(a);
+                command[axis] = Math.Abs(c) < Settings.DockingMinRcsCommand ? 0 : c;
+            }
+            return command;
+        }
+
+        /// <summary>
         /// Writes a command from <see cref="Command"/> into the flight controls. MechJeb's convention
         /// (MechJebModuleRCSController): X &lt;- x, Y &lt;- z, Z &lt;- y (fore/aft).
         /// </summary>
@@ -67,6 +87,48 @@ namespace MechJebTweaks.Docking
                 }
             }
             return total;
+        }
+
+        /// <summary>Mass of the propellants of the vessel's enabled RCS thrusters, t.</summary>
+        public static double PropellantMass(Vessel vessel)
+        {
+            double total = 0;
+            var seen = new System.Collections.Generic.HashSet<string>();
+            foreach (ModuleRCS rcs in RcsCapability.Thrusters(vessel.parts))
+            {
+                foreach (Propellant propellant in rcs.propellants)
+                {
+                    if (!seen.Add(propellant.name))
+                        continue;
+                    PartResourceDefinition definition = PartResourceLibrary.Instance.GetDefinition(propellant.name);
+                    if (definition == null)
+                        continue;
+                    vessel.GetConnectedResourceTotals(definition.id, out double amount, out _);
+                    total += amount * definition.density;
+                }
+            }
+            return total;
+        }
+
+        /// <summary>
+        /// Propellant (t) the RCS burns to give dv: rocket equation at the thrusters' thrust-weighted vacuum Isp,
+        /// divided by Settings.DockingRcsEfficiency (not all of the thrust ends up as translation). Infinity without RCS.
+        /// </summary>
+        public static double PropellantFor(Vessel vessel, double dv)
+        {
+            double sumThrust = 0, sumFlow = 0;
+            foreach (ModuleRCS rcs in RcsCapability.Thrusters(vessel.parts))
+            {
+                double isp = rcs.atmosphereCurve.Evaluate(0f);
+                if (rcs.thrusterPower <= 0 || isp <= 0)
+                    continue;
+                sumThrust += rcs.thrusterPower;
+                sumFlow += rcs.thrusterPower / isp;
+            }
+            if (!(sumFlow > 0))
+                return double.PositiveInfinity;
+            double isp0 = sumThrust / sumFlow;
+            return vessel.totalMass * (1 - Math.Exp(-dv / (isp0 * 9.80665))) / Settings.DockingRcsEfficiency;
         }
     }
 }

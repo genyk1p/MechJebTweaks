@@ -23,6 +23,13 @@ namespace MechJebTweaks.Rendezvous
         [Persistent(pass = (int)Pass.GLOBAL)]
         public readonly EditableDoubleMult PhasingOffset = new EditableDoubleMult(200000, 1000);
 
+        /// <summary>"Small maneuvers on RCS": the autopilot's burns up to RcsMaxDv m/s go on RCS instead of the main engine.</summary>
+        [Persistent(pass = (int)Pass.GLOBAL)]
+        public bool RcsSmallBurns = true;
+
+        [Persistent(pass = (int)Pass.GLOBAL)]
+        public readonly EditableDouble RcsMaxDv = 5.0;
+
         private string _status = string.Empty;
         private bool _statusIsError;
 
@@ -213,10 +220,20 @@ namespace MechJebTweaks.Rendezvous
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_VesselDv", double.IsNaN(available) ? "?" : available.ToString("F0")));
             }
 
+            // Small maneuvers on RCS: read once at the start.
+            GUILayout.BeginHorizontal();
+            RcsSmallBurns = GUILayout.Toggle(RcsSmallBurns, Localizer.Format("#LOC_MJTweaks_RZ_AP_RcsSmall"), GUILayout.ExpandWidth(true));
+            RcsMaxDv.Text = GUILayout.TextField(RcsMaxDv.Text, GUILayout.Width(40f));
+            GUILayout.Label("m/s", GUILayout.ExpandWidth(false));
+            GUILayout.EndHorizontal();
+            if (RcsSmallBurns)
+                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_RcsSmallHint",
+                    Settings.RzRcsMaxSeconds.ToString("F0"), (100 * Settings.RzRcsPropellantShare).ToString("F0")));
+
             GUI.enabled = reason == null;
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_AP_StartButton"), GUILayout.Height(30f)))
             {
-                autopilot.Start(this, OffsetDistance.Val, _routes.Count > 1 ? _pickedRoute : null);
+                autopilot.Start(this, OffsetDistance.Val, _routes.Count > 1 ? _pickedRoute : null, RcsSmallBurns ? RcsMaxDv.Val : 0);
                 _status = string.Empty;
             }
             GUI.enabled = true;

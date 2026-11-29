@@ -53,6 +53,12 @@ namespace MechJebTweaks
         /// <summary>An engine running at this throttle or above counts as full throttle for the measurement.</summary>
         public static double ThrustCapLearnThrottle = 0.95;
 
+        // ---- IGNITION_SAVER ----
+
+        /// <summary>Idle throttle our autopilots keep instead of 0 for a running engine of Kerbalism engine failures (round «ign»,
+        /// Л1–Л4, Landing/IgnitionSaver); 0 — off.</summary>
+        public static double IgnIdleThrottle = 0.002;
+
         // ---- LANDING_SITES ----
 
         /// <summary>Add the game's waypoints (SCANsat, stock map, contracts) to the landing site drop-down of MechJeb's landing guidance.</summary>
@@ -171,6 +177,17 @@ namespace MechJebTweaks
         /// <summary>The same step at most this many times in a row before the autopilot gives up.</summary>
         public static int RzMaxAttempts = 3;
 
+        /// <summary>
+        /// "Small maneuvers on RCS" (the window's checkbox, with its dV limit): a burn or the braking at the target
+        /// goes on RCS only when RCS gives it within RcsMaxSeconds and it takes at most RcsPropellantShare of the RCS
+        /// propellant on board (the rest is kept for docking); otherwise the main engine as before.
+        /// </summary>
+        public static double RzRcsMaxSeconds = 120;
+        public static double RzRcsPropellantShare = 0.5;
+
+        /// <summary>Braking on RCS: planned at this share of the weakest RCS direction; trimmed within BurnTrimMin..1.</summary>
+        public static double RzRcsBrakeThrottle = 0.7;
+
         // ---- AUTO_PHYSICS_WARP (MechJeb's node executor and the rendezvous autopilot) ----
 
         /// <summary>Rate until the player picks one (0 = off, 2, 3, 4); the choice is kept in PluginData.</summary>
@@ -209,6 +226,45 @@ namespace MechJebTweaks
         public static double ControlRcsDvLow = 10;
         public static double ControlRcsDvTight = 20;
         public static double ControlRcsDvHigh = 100;
+
+        // ---- LANDING_GENY (own landing on bodies with an atmosphere; for now prediction and vessel check) ----
+
+        public static bool LandingEnabled = true;
+
+        /// <summary>
+        /// Tech node(s) that unlock the landing window; empty = always. largeUnmanned is the tier after
+        /// advUnmanned (rendezvous and docking): the landing autopilot is the hardest of them, so it comes last.
+        /// </summary>
+        public static string LandingUnlockTech = "largeUnmanned";
+
+        // ---- ASCENT_MENU ----
+
+        /// <summary>
+        /// Tech node(s) that unlock MechJeb's ascent window. MechJeb 2.15 meant unmannedTech, but its config names
+        /// the window by its old class (MechJebModuleAscentGuidance, now MechJebModuleAscentMenu), so the window
+        /// never got a tech node and was there from the start. Empty = MechJeb's own behaviour.
+        /// </summary>
+        public static string AscentUnlockTech = "unmannedTech";
+
+        /// <summary>
+        /// Height above the target (above sea level without a target) where the braking burn over the target is to
+        /// end with no horizontal speed; the prediction shows the speeds there, m.
+        /// </summary>
+        public static double LandingGateAltitude = 5000;
+
+        /// <summary>Vessel check: dynamic pressure (kPa) and Mach number the aerodynamic torque is computed at.</summary>
+        public static double LandingCheckPressure = 40;
+        public static double LandingCheckMach = 4;
+
+        /// <summary>Vessel check: angles between the axis and the flow, degrees from tail first.</summary>
+        public static double[] LandingCheckAngles = { 5, 10, 20, 45 };
+
+        /// <summary>Vessel check: rocket thrust to weight on the body below this (full tanks) is a warning, below 1 bad.</summary>
+        public static double LandingCheckTwrWarn = 1.3;
+
+        /// <summary>Vessel check: slope the vessel can stand on below TipBad degrees is bad, below TipWarn a warning.</summary>
+        public static double LandingCheckTipBad = 5;
+        public static double LandingCheckTipWarn = 15;
 
         // ---- unlocks ----
 
@@ -263,7 +319,7 @@ namespace MechJebTweaks
 
         /// <summary>Approach speed limits, m/s.</summary>
         public static double DockingFarSpeedMax = 5;
-        public static double DockingTouchSpeedMax = 1;
+        public static double DockingTouchSpeedMax = 0.5;
 
         /// <summary>Braking from the far approach speed to the touchdown speed must fit into this distance, m.</summary>
         public static double DockingBrakeDistance = 100;
@@ -400,6 +456,7 @@ namespace MechJebTweaks
                         ThrustCapModules = modules.Split(new[] { ' ', ',', ';', '\t' }, System.StringSplitOptions.RemoveEmptyEntries);
                 }
 
+                root.GetNode("IGNITION_SAVER")?.TryGetValue("IdleThrottle", ref IgnIdleThrottle);
                 root.GetNode("LANDING_SITES")?.TryGetValue("FromWaypoints", ref WaypointSitesEnabled);
 
                 ConfigNode rendezvous = root.GetNode("RENDEZVOUS_OFFSET");
@@ -441,6 +498,9 @@ namespace MechJebTweaks
                     rzAuto.TryGetValue("BrakeWarpStop", ref RzBrakeWarpStop);
                     rzAuto.TryGetValue("BrakeNoWarpDistance", ref RzBrakeNoWarpDistance);
                     rzAuto.TryGetValue("BrakeAimAngle", ref RzBrakeAimAngle);
+                    rzAuto.TryGetValue("RcsMaxSeconds", ref RzRcsMaxSeconds);
+                    rzAuto.TryGetValue("RcsPropellantShare", ref RzRcsPropellantShare);
+                    rzAuto.TryGetValue("RcsBrakeThrottle", ref RzRcsBrakeThrottle);
                 }
 
                 ConfigNode physicsWarp = root.GetNode("AUTO_PHYSICS_WARP");
@@ -459,6 +519,31 @@ namespace MechJebTweaks
                     recorder.TryGetValue("Enabled", ref RecorderEnabled);
                     recorder.TryGetValue("LogInterval", ref RecorderLogInterval);
                     recorder.TryGetValue("UnlockTech", ref RecorderUnlockTech);
+                }
+
+                root.GetNode("ASCENT_MENU")?.TryGetValue("UnlockTech", ref AscentUnlockTech);
+
+                ConfigNode ownLanding = root.GetNode("LANDING_GENY");
+                if (ownLanding != null)
+                {
+                    ownLanding.TryGetValue("Enabled", ref LandingEnabled);
+                    ownLanding.TryGetValue("UnlockTech", ref LandingUnlockTech);
+                    ownLanding.TryGetValue("GateAltitude", ref LandingGateAltitude);
+                    ownLanding.TryGetValue("CheckPressure", ref LandingCheckPressure);
+                    ownLanding.TryGetValue("CheckMach", ref LandingCheckMach);
+                    string angles = null;
+                    if (ownLanding.TryGetValue("CheckAngles", ref angles))
+                    {
+                        var parsed = new System.Collections.Generic.List<double>();
+                        foreach (string s in angles.Split(new[] { ' ', ',', ';', '\t' }, System.StringSplitOptions.RemoveEmptyEntries))
+                            if (double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double a) && a > 0 && a < 90)
+                                parsed.Add(a);
+                        if (parsed.Count > 0)
+                            LandingCheckAngles = parsed.ToArray();
+                    }
+                    ownLanding.TryGetValue("CheckTwrWarn", ref LandingCheckTwrWarn);
+                    ownLanding.TryGetValue("CheckTipBad", ref LandingCheckTipBad);
+                    ownLanding.TryGetValue("CheckTipWarn", ref LandingCheckTipWarn);
                 }
 
                 ConfigNode control = root.GetNode("CONTROL_CHECK");
@@ -525,11 +610,14 @@ namespace MechJebTweaks
                      $"SettleSeconds={SettleSeconds}, GuardPhysicsWarp={GuardPhysicsWarp}, ShowMessages={ShowMessages}; " +
                      $"LandingWarp Enabled={LandingWarpEnabled}, AimAngle={LandingWarpAimAngle}, ExtraRate={LandingWarpExtraRate}; " +
                      $"ThrustCap Enabled={ThrustCapEnabled}, Modules={string.Join(",", ThrustCapModules)}, LearnThrottle={ThrustCapLearnThrottle}; " +
+                     $"IgnitionSaver IdleThrottle={IgnIdleThrottle}; " +
                      $"LandingSites FromWaypoints={WaypointSitesEnabled}; " +
                      $"RendezvousOffset Enabled={RendezvousOffsetEnabled}; " +
                      $"AutoPhysicsWarp DefaultRate={AutoPhysicsWarpDefaultRate}, AimAngle={AutoPhysicsWarpAimAngle}, " +
                      $"MinBurnDv={AutoPhysicsWarpMinBurnDv}, TailSeconds={AutoPhysicsWarpTailSeconds}; " +
                      $"Recorder Enabled={RecorderEnabled}, LogInterval={RecorderLogInterval}; " +
+                     $"Landing Enabled={LandingEnabled}, GateAltitude={LandingGateAltitude}, Check q={LandingCheckPressure} kPa M{LandingCheckMach} " +
+                     $"angles {string.Join("/", LandingCheckAngles)}, TWR warn {LandingCheckTwrWarn}, tip {LandingCheckTipBad}/{LandingCheckTipWarn}°; " +
                      $"ControlCheck Enabled={ControlCheckEnabled}, Turn {ControlTurnGood}/{ControlTurnOk} s, " +
                      $"RCS {ControlRcsWeak}/{ControlRcsOk}/{ControlRcsStrong} m/s², RCS dV {ControlRcsDvLow}/{ControlRcsDvTight}/{ControlRcsDvHigh} m/s; " +
                      $"Docking Enabled={DockingEnabled}, MaxRange={DockingMaxRange}, MaxTurnTime90={DockingMaxTurnTime90}, " +

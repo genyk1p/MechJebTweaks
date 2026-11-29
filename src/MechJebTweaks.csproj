@@ -6,7 +6,7 @@
     <LangVersion>8.0</LangVersion>
     <AssemblyName>MechJebTweaks</AssemblyName>
     <RootNamespace>MechJebTweaks</RootNamespace>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Product>MechJeb Tweaks</Product>
     <Description>Additions to MechJeb: warp guard, safe rendezvous with offset, docking autopilot, auto physics warp and more.</Description>
     <Copyright>Copyright (c) 2026 Geny, GPL-3.0</Copyright>
@@ -44,6 +44,14 @@
     </Reference>
     <Reference Include="UnityEngine.IMGUIModule">
       <HintPath>$(KSPManaged)\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(KSPManaged)\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(KSPManaged)\UnityEngine.PhysicsModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="0Harmony">

@@ -30,6 +30,11 @@ namespace MechJebTweaks.Rendezvous
     /// Then: mid-course correction with RCS only (skipped without RCS), then velocity matching at the
     /// offset distance. MechJeb picks this module up like its own (it scans all assemblies for
     /// ComputerModule types); the window starts and stops it through Users.
+    ///
+    /// "Small maneuvers on RCS" (the window's checkbox): a burn of at most the window's dV, and the braking when
+    /// the speed at the target is at most that, go on RCS without turning the vessel — every ignition of the main
+    /// engine costs one of its limited starts (KerbalismEngineFailures). Only when RCS gives it within
+    /// Settings.RzRcsMaxSeconds and on at most Settings.RzRcsPropellantShare of the RCS propellant.
     /// </summary>
     public class SafeRendezvousAutopilot : ComputerModule
     {
@@ -108,6 +113,15 @@ namespace MechJebTweaks.Rendezvous
         private bool _engineTaken;
         private double _cleanupDeadline;
 
+        // Small maneuvers on RCS
+        /// <summary>The largest burn flown on RCS, m/s; 0: everything with the main engine.</summary>
+        private double _rcsMaxDv;
+        /// <summary>The current step's burn is flown on RCS onto _desiredOrbit (no node executor).</summary>
+        private bool _rcsBurn;
+        /// <summary>The braking at the target is on RCS, planned at _rcsBrakeAccel (full RCS command).</summary>
+        private bool _rcsBrake;
+        private double _rcsBrakeAccel;
+
         // Sideways RCS nudges during the burn
         private bool _nudging;
         private Vector3d _nudgeCommand;
@@ -149,10 +163,12 @@ namespace MechJebTweaks.Rendezvous
         }
 
         /// <param name="route">The route the player picked in the window; null: the autopilot chooses (ChooseRoute).</param>
-        public void Start(object user, double distance, RouteKind? route)
+        /// <param name="rcsMaxDv">Burns up to this dV (m/s) on RCS; 0: all with the main engine.</param>
+        public void Start(object user, double distance, RouteKind? route, double rcsMaxDv)
         {
             _distance = Math.Max(1.0, distance);
             _pickedRoute = route;
+            _rcsMaxDv = Math.Max(0, rcsMaxDv);
             Users.Add(user);
         }
 
@@ -185,6 +201,8 @@ namespace MechJebTweaks.Rendezvous
             _waitingRepicks = 0;
             _rcsCommand = null;
             _controlsTaken = false;
+            _rcsBurn = false;
+            _rcsBrake = false;
             Failed = false;
             NextEventUT = double.NaN;
 
@@ -198,7 +216,8 @@ namespace MechJebTweaks.Rendezvous
             Orbit target = _target.GetOrbit();
             Log.Info($"rendezvous autopilot: started for {_target.GetDisplayName()} at offset {_distance:F0} m; " +
                      $"ours {OrbitText(orbit)}, target {OrbitText(target)}, relative inclination {orbit.RelativeInclination(target):F2}°" +
-                     (removed > 0 ? $"; removed {removed} planned node(s)" : ""));
+                     (removed > 0 ? $"; removed {removed} planned node(s)" : "") +
+                     (_rcsMaxDv > 0 ? $"; small maneuvers up to {_rcsMaxDv:F1} m/s on RCS" : ""));
             PlanNext();
         }
 
@@ -207,6 +226,10 @@ namespace MechJebTweaks.Rendezvous
             if (_executing && Core.Node.Enabled)
                 Core.Node.Abort();
             _executing = false;
+            // The node of an RCS burn is only for the player to see; nothing executes it.
+            if (_rcsBurn && Vessel == _vessel && Vessel.patchedConicSolver != null)
+                Vessel.RemoveAllManeuverNodes();
+            _rcsBurn = false;
             ReleaseControls();
             Core.Node.Autowarp = _oldAutowarp;
             NextEventUT = double.NaN;
@@ -264,6 +287,12 @@ namespace MechJebTweaks.Rendezvous
 
             if (now < _settleUntil)
                 return;
+
+            if (_rcsBurn)
+            {
+                RcsBurn(now);
+                return;
+            }
 
             if (_needPlan)
             {
@@ -399,6 +428,21 @@ namespace MechJebTweaks.Rendezvous
                         _aimRadius = orbit.ApR;
                     ut = CircularizeUT(orbit, now);
                     dV = OrbitalManeuverCalculator.DeltaVToCircularize(orbit, ut);
+                }
+                else if (_phasingRadius > 0 && (!_route.IsBurn || _routeBurnDone)
+                         && NearApsisTooClose(orbit, _phasingRadius, target.semiMajorAxis))
+                {
+                    // History (test 25, 2026-10-17): a 6-minute circularization at a waiting orbit 11 km above the
+                    // target hit its radius (616.6 km) but ended at 605.5 x 627.7 km, "round" by eccentricity yet with
+                    // the periapsis at the target's height; MechJeb's transfer then wanted 58 m/s instead of 4 and was
+                    // refused. Now such an orbit is circularized once more at the apsis away from the target.
+                    step = Step.Circularize;
+                    _aimRadius = _phasingRadius > target.semiMajorAxis ? orbit.ApR : orbit.PeR;
+                    ut = CircularizeUT(orbit, now);
+                    dV = OrbitalManeuverCalculator.DeltaVToCircularize(orbit, ut);
+                    Log.Info($"rendezvous autopilot: waiting orbit {(orbit.PeR - orbit.referenceBody.Radius) / 1000:F1} x " +
+                             $"{(orbit.ApR - orbit.referenceBody.Radius) / 1000:F1} km comes too close to the target at " +
+                             $"{(target.semiMajorAxis - orbit.referenceBody.Radius) / 1000:F1} km, circularizing again away from it");
                 }
                 else if (orbit.RelativeInclination(target) > Settings.RzPlaneAngle)
                 {
@@ -566,6 +610,17 @@ namespace MechJebTweaks.Rendezvous
         {
             double planned = waitingRadius - targetRadius;
             return Math.Abs(planned) > 1 && (radius - targetRadius) / planned < 0.5;
+        }
+
+        /// <summary>
+        /// The apsis on the target's side is less than half as far from the target's orbit as the waiting orbit
+        /// meant to be (or beyond it), though the orbit counts as round and its mean radius may be right.
+        /// </summary>
+        private static bool NearApsisTooClose(Orbit orbit, double waitingRadius, double targetRadius)
+        {
+            double planned = waitingRadius - targetRadius;
+            double near = planned > 0 ? orbit.PeR : orbit.ApR;
+            return Math.Abs(planned) > 1 && (near - targetRadius) / planned < 0.5;
         }
 
         private static bool NeedsPhasing(double radius, double targetRadius) =>
@@ -770,8 +825,10 @@ namespace MechJebTweaks.Rendezvous
         /// A long circularization at the waiting orbit misses it (tests 17-18: 1336 m/s at 1.8 m/s², 12 min, ended at
         /// 598 x 658 km instead of 627 km round). A simulation of MechJeb's node executor (start half the burn early,
         /// thrust along the remaining burn vector) reproduced it (604 x 652 km) and gave miss ≈ 0.0085 r (n T)³, n the
-        /// waiting orbit's mean motion, T the burn time at full thrust. A waiting orbit is refused unless its distance
-        /// from the target's orbit is at least Settings.RzWaitingMissMargin such misses (2 would only just keep the
+        /// waiting orbit's mean motion, T the burn time at full thrust. Test 25 (2026-10-17: 1316 m/s at about
+        /// 3.8 m/s², n T = 0.53, ended at 605.5 x 627.7 km instead of 616 km round) missed by 11 km where that gave
+        /// 2.8 km; miss ≈ 0.0115 r (n T)^1.34 fits both flights. A waiting orbit is refused unless its distance from
+        /// the target's orbit is at least Settings.RzWaitingMissMargin such misses (2 would only just keep the
         /// vessel out of WaitingOrbitMissed). Unknown thrust: never refused.
         /// </summary>
         private static bool TooCloseForCircularization(double mu, double radius, double targetRadius, double circularizeDv, double accel)
@@ -779,11 +836,12 @@ namespace MechJebTweaks.Rendezvous
             if (!(accel > 0))
                 return false;
             double turned = Math.Sqrt(mu / (radius * radius * radius)) * circularizeDv / accel;
-            double miss = CircularizeMissShare * radius * turned * turned * turned;
+            double miss = CircularizeMissShare * radius * Math.Pow(turned, CircularizeMissPower);
             return Math.Abs(radius - targetRadius) < Settings.RzWaitingMissMargin * miss;
         }
 
-        private const double CircularizeMissShare = 0.0085;
+        private const double CircularizeMissShare = 0.0115;
+        private const double CircularizeMissPower = 1.34;
 
         /// <summary>Below this relative inclination (degrees) the nodes are ill-defined and not offered as burn points.</summary>
         private const double MinNodeAngle = 0.05;
@@ -818,14 +876,96 @@ namespace MechJebTweaks.Rendezvous
             _orbitBefore = new Orbit(orbit.inclination, orbit.eccentricity, orbit.semiMajorAxis, orbit.LAN,
                 orbit.argumentOfPeriapsis, orbit.meanAnomalyAtEpoch, orbit.epoch, orbit.referenceBody);
             _plannedDv = dV.magnitude;
-            Core.Node.ExecuteOneNode(this);
-            _executing = true;
+            bool byRcs = SmallBurnByRcs(dV, out double rcsSeconds);
             Current = step;
-            Status = StepName(step);
-            NextEventUT = ut;
+            if (byRcs)
+            {
+                BeginRcsBurn(orbit, dV, ut, rcsSeconds);
+                Status = Localizer.Format("#LOC_MJTweaks_RZ_AP_ByRcs", StepName(step));
+                NextEventUT = _correctionStartUT;
+            }
+            else
+            {
+                Core.Node.ExecuteOneNode(this);
+                _executing = true;
+                Status = StepName(step);
+                NextEventUT = ut;
+            }
             Log.Info($"rendezvous autopilot: {step}{(_attempts > 1 ? $" (attempt {_attempts})" : "")}: dV {dV.magnitude:F1} m/s " +
-                     $"in {ut - Planetarium.GetUniversalTime():F0} s; ours {OrbitText(orbit)}" +
+                     $"in {ut - Planetarium.GetUniversalTime():F0} s{(byRcs ? $", by RCS for about {rcsSeconds:F0} s" : "")}; ours {OrbitText(orbit)}" +
                      (step == Step.Phasing || step == Step.RouteBurn ? $", waiting orbit at {(_phasingRadius - orbit.referenceBody.Radius) / 1000:F1} km" : ""));
+        }
+
+        // ---------------------------------------------------------------- small maneuvers on RCS
+
+        /// <summary>
+        /// The burn goes on RCS: the window's checkbox is on, dV is within its limit, RCS gives it (with the vessel
+        /// as it is turned now) within Settings.RzRcsMaxSeconds, and it takes at most Settings.RzRcsPropellantShare
+        /// of the RCS propellant. Measures _rcs.
+        /// </summary>
+        private bool SmallBurnByRcs(Vector3d dV, out double seconds)
+        {
+            seconds = 0;
+            double dv = dV.magnitude;
+            if (!(_rcsMaxDv > 0) || dv > _rcsMaxDv)
+                return false;
+            _rcs = RcsCapability.Measure(Vessel);
+            if (!_rcs.Any)
+            {
+                Log.Info($"rendezvous autopilot: {dv:F2} m/s is small, but there is no usable RCS: main engine");
+                return false;
+            }
+            seconds = RcsBurnTime(dV);
+            if (seconds > Settings.RzRcsMaxSeconds)
+            {
+                Log.Info($"rendezvous autopilot: {dv:F2} m/s would take RCS {seconds:F0} s (at most {Settings.RzRcsMaxSeconds:F0}): main engine");
+                return false;
+            }
+            return RcsPropellantEnough(dv);
+        }
+
+        /// <summary>The RCS propellant for dv is at most Settings.RzRcsPropellantShare of what is on board.</summary>
+        private bool RcsPropellantEnough(double dv)
+        {
+            double need = RcsDrive.PropellantFor(Vessel, dv);
+            double have = RcsDrive.PropellantMass(Vessel);
+            if (need <= Settings.RzRcsPropellantShare * have)
+                return true;
+            Log.Info($"rendezvous autopilot: {dv:F2} m/s on RCS needs {need * 1000:F0} kg of its propellant, {have * 1000:F0} kg on board " +
+                     $"(at most {Settings.RzRcsPropellantShare:P0} is used): main engine");
+            return false;
+        }
+
+        /// <summary>
+        /// Like the mid-course correction: RCS steers the velocity onto the orbit the impulsive burn would give,
+        /// from half the RCS burn time before the node. The node stays on the map for the player.
+        /// </summary>
+        private void BeginRcsBurn(Orbit orbit, Vector3d dV, double ut, double seconds)
+        {
+            double now = Planetarium.GetUniversalTime();
+            _desiredOrbit = orbit.PerturbedOrbit(ut, dV);
+            _correctionStartUT = Math.Max(now, ut - 0.5 * seconds);
+            _correctionDeadline = _correctionStartUT + 3 * seconds + 60;
+            _convergedSince = double.NaN;
+            _nextRcsLogUT = 0;
+            _rcsBurn = true;
+        }
+
+        private void RcsBurn(double now)
+        {
+            if (!SteerOntoDesiredOrbit(now, Current.ToString()))
+                return;
+
+            ReleaseControls();
+            _rcsBurn = false;
+            Vessel.RemoveAllManeuverNodes();
+            double change = (Vessel.orbit.WorldOrbitalVelocityAtUT(now) - _orbitBefore.WorldOrbitalVelocityAtUT(now)).magnitude;
+            Log.Info($"rendezvous autopilot: {Current} done by RCS (velocity changed by {change:F2} of {_plannedDv:F2} m/s): " +
+                     $"ours {OrbitText(Vessel.orbit)}, relative inclination {Vessel.orbit.RelativeInclination(_target.GetOrbit()):F2}°");
+            // An RCS burn cut short (propellant, time limit) is planned again from the orbit reached, then
+            // SmallBurnByRcs decides anew (without the propellant: the main engine).
+            _settleUntil = now + SettleSeconds;
+            AfterBurn();
         }
 
         // ---------------------------------------------------------------- transfer and correction
@@ -926,11 +1066,19 @@ namespace MechJebTweaks.Rendezvous
             return longest + 3 * Settings.DockingRcsTimeConstant;
         }
 
-        /// <summary>
-        /// RCS steers the vessel's velocity onto the corrected orbit. The error is measured against that
-        /// orbit at the same moment, so gravity is the same on both sides and the burn may start early.
-        /// </summary>
         private void RcsCorrect(double now)
+        {
+            if (SteerOntoDesiredOrbit(now, "correction"))
+                EndCorrection(now);
+        }
+
+        /// <summary>
+        /// RCS steers the vessel's velocity onto _desiredOrbit (the corrected orbit, or the orbit after a small
+        /// burn) from _correctionStartUT. The error is measured against that orbit at the same moment, so gravity
+        /// is the same on both sides and the burn may start early. True when finished: the error stayed within
+        /// CorrectionTolerance for a second, the propellant ran out or _correctionDeadline passed.
+        /// </summary>
+        private bool SteerOntoDesiredOrbit(double now, string what)
         {
             if (now < _correctionStartUT - 1)
             {
@@ -938,16 +1086,15 @@ namespace MechJebTweaks.Rendezvous
                     Core.Warp.WarpToUT(_correctionStartUT - 1);
                 else if (TimeWarp.CurrentRateIndex > 0)
                     Core.Warp.MinimumWarp(true);
-                return;
+                return false;
             }
             if (!AtPhysicsSpeed())
-                return;
+                return false;
 
             if (RcsDrive.PropellantAmount(Vessel) < 0.01)
             {
-                Log.Warning("rendezvous autopilot: RCS propellant ran out during the correction, going on");
-                EndCorrection(now);
-                return;
+                Log.Warning($"rendezvous autopilot: RCS propellant ran out during the {what}, going on");
+                return true;
             }
 
             Vector3d error = Vessel.orbit.WorldOrbitalVelocityAtUT(now) - _desiredOrbit.WorldOrbitalVelocityAtUT(now);
@@ -958,10 +1105,7 @@ namespace MechJebTweaks.Rendezvous
                 if (double.IsNaN(_convergedSince))
                     _convergedSince = now;
                 else if (now - _convergedSince >= 1.0)
-                {
-                    EndCorrection(now);
-                    return;
-                }
+                    return true;
             }
             else
             {
@@ -972,14 +1116,15 @@ namespace MechJebTweaks.Rendezvous
             if (now >= _nextRcsLogUT)
             {
                 _nextRcsLogUT = now + 5;
-                Log.Info($"rendezvous autopilot: correcting, velocity error {size:F3} m/s, RCS {(_rcsCommand.HasValue ? "on" : "off")}");
+                Log.Info($"rendezvous autopilot: {what} on RCS, velocity error {size:F3} m/s, RCS {(_rcsCommand.HasValue ? "on" : "off")}");
             }
 
             if (now > _correctionDeadline)
             {
-                Log.Warning($"rendezvous autopilot: correction time limit, {size:F3} m/s left, going on");
-                EndCorrection(now);
+                Log.Warning($"rendezvous autopilot: {what} time limit, {size:F3} m/s left, going on");
+                return true;
             }
+            return false;
         }
 
         private void EndCorrection(double now)
@@ -1010,17 +1155,25 @@ namespace MechJebTweaks.Rendezvous
             double now = Planetarium.GetUniversalTime();
             Orbit orbit = Vessel.orbit;
             Orbit target = _target.GetOrbit();
-            if (!EngineModel(out double thrust, out double massFlow))
-            {
-                Stop(Localizer.Format("#LOC_MJTweaks_RZ_AP_ErrNoThrust"), true);
-                return;
-            }
-
             double arrival = orbit.NextClosestApproachTime(target, now);
             Vector3d relativeAtArrival = orbit.getOrbitalVelocityAtUT(arrival) - target.getOrbitalVelocityAtUT(arrival);
             _approachDir = relativeAtArrival.normalized;
             double mass = Vessel.totalMass;
-            double throttle = Settings.RzBurnThrottle;
+
+            // Small braking on RCS: thrust at the weakest RCS direction (it pushes any way without turning), no mass flow.
+            _rcsBrake = BrakeByRcs(relativeAtArrival.magnitude, out _rcsBrakeAccel);
+            double thrust, massFlow;
+            if (_rcsBrake)
+            {
+                thrust = _rcsBrakeAccel * mass;
+                massFlow = 0;
+            }
+            else if (!EngineModel(out thrust, out massFlow))
+            {
+                Stop(Localizer.Format("#LOC_MJTweaks_RZ_AP_ErrNoThrust"), true);
+                return;
+            }
+            double throttle = _rcsBrake ? Settings.RzRcsBrakeThrottle : Settings.RzBurnThrottle;
             double accel = throttle * thrust / mass;
 
             // The start: bisection between "far too early" (stops short) and the closest approach (passes).
@@ -1062,13 +1215,39 @@ namespace MechJebTweaks.Rendezvous
             _attempts = 1;
             _lastPlanned = Step.Matching;
             Current = Step.Matching;
-            Status = StepName(Step.Matching);
+            Status = _rcsBrake ? Localizer.Format("#LOC_MJTweaks_RZ_AP_StepMatchingRcs") : StepName(Step.Matching);
             NextEventUT = _burnStartUT;
             _burnDeadline = _burnStartUT + 2 * plan.Seconds + 120;
-            Log.Info($"rendezvous autopilot: braking burn planned: closest approach {orbit.Separation(target, arrival):F0} m at " +
+            Log.Info($"rendezvous autopilot: braking burn planned{(_rcsBrake ? " on RCS" : "")}: closest approach {orbit.Separation(target, arrival):F0} m at " +
                      $"{relativeAtArrival.magnitude:F1} m/s in {arrival - now:F0} s; burn at {throttle:P0} of {thrust / mass:F2} m/s² " +
                      $"(mass flow {massFlow * 1000:F1} kg/s at full) starts in {_burnStartUT - now:F0} s, lasts {plan.Seconds:F0} s, dV {plan.DeltaV:F0} m/s, " +
                      $"ends {plan.Along:F0} m short / {plan.Lateral:F0} m aside of the target, closest {plan.MinDistance:F0} m");
+        }
+
+        /// <summary>
+        /// The braking goes on RCS: the window's checkbox is on, the speed at the target is within its limit, RCS
+        /// can push every way (the vessel is not turned) and brakes within Settings.RzRcsMaxSeconds at
+        /// RcsBrakeThrottle of its weakest direction, on at most RcsPropellantShare of its propellant. Measures _rcs.
+        /// </summary>
+        private bool BrakeByRcs(double speed, out double accel)
+        {
+            accel = 0;
+            if (!(_rcsMaxDv > 0) || speed > _rcsMaxDv)
+                return false;
+            _rcs = RcsCapability.Measure(Vessel);
+            accel = _rcs.Weakest;
+            if (!(accel > 0))
+            {
+                Log.Info($"rendezvous autopilot: braking {speed:F2} m/s is small, but RCS cannot push every way: main engine");
+                return false;
+            }
+            double seconds = speed / (Settings.RzRcsBrakeThrottle * accel);
+            if (seconds > Settings.RzRcsMaxSeconds)
+            {
+                Log.Info($"rendezvous autopilot: braking {speed:F2} m/s would take RCS {seconds:F0} s (at most {Settings.RzRcsMaxSeconds:F0}): main engine");
+                return false;
+            }
+            return RcsPropellantEnough(speed);
         }
 
         private enum BrakePhase
@@ -1095,6 +1274,20 @@ namespace MechJebTweaks.Rendezvous
 
             switch (_brakePhase)
             {
+                case BrakePhase.Approach when _rcsBrake:
+                    // On RCS nothing turns: warp straight to the burn.
+                    if (now < _burnStartUT - Settings.RzBrakeWarpStop - 1)
+                    {
+                        Core.Warp.WarpToUT(_burnStartUT - Settings.RzBrakeWarpStop);
+                        return;
+                    }
+                    if (!OutOfRailsWarp())
+                        return;
+                    _brakePhase = BrakePhase.Burn;
+                    _nextTrimUT = _burnStartUT + Settings.RzBurnTrimInterval;
+                    Log.Info($"rendezvous autopilot: braking on RCS: out of warp, burn in {_burnStartUT - now:F0} s, d {distance:F0} m, {speed:F2} m/s");
+                    return;
+
                 case BrakePhase.Approach:
                     if (now < _burnStartUT - Settings.RzBrakeTurnLead - 1)
                     {
@@ -1156,8 +1349,12 @@ namespace MechJebTweaks.Rendezvous
             // always 1x in the last kilometres.
             if (!OutOfRailsWarp())
                 return;
-            Core.Attitude.attitudeTo(retrograde, AttitudeReference.INERTIAL_COT, this);
-            double angle = Core.Attitude.attitudeAngleFromTarget();
+            double angle = 0;
+            if (!_rcsBrake)
+            {
+                Core.Attitude.attitudeTo(retrograde, AttitudeReference.INERTIAL_COT, this);
+                angle = Core.Attitude.attitudeAngleFromTarget();
+            }
             if (distance < Settings.RzBrakeNoWarpDistance)
             {
                 if (TimeWarp.CurrentRateIndex > 0)
@@ -1168,7 +1365,8 @@ namespace MechJebTweaks.Rendezvous
 
             if (now >= _burnStartUT && speed <= Settings.RzBurnCutSpeed)
             {
-                Core.Thrust.TargetThrottle = 0;
+                if (_engineTaken)
+                    Core.Thrust.TargetThrottle = 0;
                 Log.Info($"rendezvous autopilot: braking burn done: d {distance:F0} m, {speed:F2} m/s left, took {now - _burnStartUT:F0} s");
                 BeginCleanup(now);
                 return;
@@ -1179,7 +1377,13 @@ namespace MechJebTweaks.Rendezvous
                 return;
             }
 
-            if (!EngineModel(out double thrust, out double massFlow))
+            double thrust, massFlow;
+            if (_rcsBrake)
+            {
+                thrust = _rcsBrakeAccel * Vessel.totalMass;
+                massFlow = 0;
+            }
+            else if (!EngineModel(out thrust, out massFlow))
             {
                 Stop(Localizer.Format("#LOC_MJTweaks_RZ_AP_ErrNoThrust"), true);
                 return;
@@ -1191,6 +1395,14 @@ namespace MechJebTweaks.Rendezvous
                 Trim(now, thrust, massFlow, distance, speed, angle);
             }
 
+            if (_rcsBrake)
+            {
+                // Against the relative velocity at the trimmed share of the planned acceleration, open loop.
+                SetRcs(now >= _burnStartUT && speed > 1e-6
+                    ? RcsDrive.Push(Vessel.ReferenceTransform, -_burnThrottle * _rcsBrakeAccel / speed * velocity, _rcs)
+                    : (Vector3d?)null);
+                return;
+            }
             Core.Thrust.TargetThrottle = now >= _burnStartUT && angle <= Settings.RzBrakeAimAngle ? (float)_burnThrottle : 0f;
             UpdateNudge(now);
         }
@@ -1354,6 +1566,9 @@ namespace MechJebTweaks.Rendezvous
                      $"{plan.Along:F0} m short / {plan.Lateral:F0} m aside in {plan.Seconds:F0} s{(Shortfall(full) < 0 ? " (full throttle is not enough)" : "")}, " +
                      $"aim off {angle:F1}°, warp {TimeWarp.CurrentRate:F0}x{(_nudging ? ", nudging" : "")}");
 
+            // Braking on RCS already pushes any way; no sideways nudges.
+            if (_rcsBrake)
+                return;
             double throttle = _burnThrottle;
             PlanNudge(now, push => Simulate(r, v + push, now, mass, throttle * thrust, throttle * massFlow, target));
         }
@@ -1362,10 +1577,13 @@ namespace MechJebTweaks.Rendezvous
         {
             // MechJeb's attitude and throttle go; RCS (with SAS stability assist) takes the rest.
             StopNudge();
-            Core.Thrust.ThrustOff();
-            Core.Thrust.Users.Remove(this);
-            Core.Attitude.attitudeDeactivate();
-            _engineTaken = false;
+            if (_engineTaken)
+            {
+                Core.Thrust.ThrustOff();
+                Core.Thrust.Users.Remove(this);
+                Core.Attitude.attitudeDeactivate();
+                _engineTaken = false;
+            }
 
             _rcs = RcsCapability.Measure(Vessel);
             if (!_rcs.Any || RcsDrive.PropellantAmount(Vessel) < 0.01)
