@@ -2,7 +2,7 @@
 
 Small additions to [MechJeb2](https://github.com/MuMech/MechJeb2). MechJeb's own files are not modified; each feature can be switched off in `Settings.cfg`.
 
-Forum thread: https://forum.kerbalspaceprogram.com/topic/231955-112x-mechjeb-tweaks-010-safe-rendezvous-step-by-step-docking-autopilot-warp-guard-and-more-for-mechjeb/
+Forum thread: https://forum.kerbalspaceprogram.com/topic/231955-112x-mechjeb-tweaks-020-landing-autopilot-ascent-ranges-safe-rendezvous-and-docking-for-mechjeb/
 
 Video (8 min): safe automatic rendezvous from a 3,000 × 93,400 km orbit 36° off the station's plane, then the docking autopilot — https://youtu.be/Z6sDFio8I0U
 
