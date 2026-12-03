@@ -276,7 +276,7 @@ The rendezvous window is built on MechJeb's own classes, so KSP does not load th
 
 ## Installation
 
-- **CKAN:** search for "MechJeb Tweaks" (once it is indexed).
+- **CKAN:** not there — CKAN does not take add-ons to mods with open source.
 - **By hand:** download the zip from [Releases](https://github.com/genyk1p/MechJebTweaks/releases) and copy `GameData/MechJebTweaks` into the game's `GameData` folder. Install MechJeb2 and Harmony 2 as well.
 
 Safe to add to or remove from an existing save: the mod adds no part modules. The offset distance is saved by MechJeb with its own settings, the auto physics warp choice in `GameData/MechJebTweaks/PluginData/`.
