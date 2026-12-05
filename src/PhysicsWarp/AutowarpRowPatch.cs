@@ -42,7 +42,7 @@ namespace MechJebTweaks.PhysicsWarp
             }
             catch (Exception e)
             {
-                Log.Warning($"auto physics warp: patching {window.Name} failed, no row in that window: {e.Message}");
+                Log.Warning($"auto physics warp: patching {window.Name} failed, no row in that window: {(e.InnerException ?? e).Message}");
             }
         }
 

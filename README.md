@@ -168,6 +168,10 @@ The cap bypasses MechJeb's minimum throttle. KSPIE reactors and generators are j
 
 A **KSPIE radiators: folded in atmosphere (Geny)** checkbox under "Auto-deploy antennas" in Ascent Settings. While on, every deployable KSPIE radiator of the active vessel is kept retracted inside an atmosphere and deployed outside it (500 m above its top), in any flight phase, not only during the ascent. KSPIE's own automation goes by dynamic pressure and loses the race on a powerful vessel; a radiator deployed in the air is broken off by KSPIE at 0.25 kPa. Logged as `radiators by atmosphere:`.
 
+### Circularization of a polar ascent
+
+MechJeb's classic ascent folds an inclination fix into its circularization node and reads +90° as "going north". When a polar ascent's apoapsis comes after the pole the vessel goes south there, and the node turned the orbit round (−6935 m/s instead of +168 in a test). The fix now takes the way the vessel goes at the apoapsis, and is left out where it would turn the velocity far for a small error (an apoapsis near the highest latitude: MechJeb burnt 384 m/s, 354 of them sideways, for 0.2°): the node is then a plain circularization. Always on; one `circularization:` line in KSP.log per node. The maneuver planner's "change inclination" is not touched (there the sign is your choice of north- or south-going).
+
 ## 10. Landing on a body with an atmosphere: "Landing (Geny)" window
 
 A **Landing (Geny)** window in MechJeb's window list, with an own landing autopilot for vessels that fall **tail first** through the atmosphere and land **on their engines** on a chosen point (a rocket, or a spaceplane that stands on its tail). MechJeb's own landing autopilot is meant for airless bodies and does not handle reentry heating or air-breathing engines. On a body without an atmosphere the window says so.
@@ -229,6 +233,10 @@ The **Landing engines** block lists the vessel's engine groups (by symmetry, as 
 - There is no WasteHeat guard on the autopilot's burns. A long burn of KSPIE engines at full throttle can overheat the vessel: a 3,000 m/s plane turn blew the test vessel up after 20 s.
 - No check that the vessel has the Δv for the chosen plane turn; no slope check at the target and no backup site.
 - Log lines (always, even without the black box): `landing autopilot:`, `landing plane:`, `landing target:`, `engine groups: landing …`; with the black box also `land:`.
+
+## 11. MechJeb's texts written in its code
+
+A few MechJeb texts are written in its code rather than in its dictionary, so a translated game shows them in English: the maneuver planner's "RCS Burn", "Kill Rotation" and the "s" after the lead time, the "change eccentricity" operation with its "New eccentricity:" box, the bi-impulsive transfer's "Plan insertion burn", "Rendezvous", "Transfer" and "sec". They go through this mod's dictionary (en-us is MechJeb's English, so an English game sees no change). The target's eccentricity in the info windows is a number instead of a time ("0s"), and the info windows MechJeb made in an English game ("Orbit Info", "Target Orbit Info", …) show the name in the game's language. A string a newer MechJeb no longer has stays as it is, with a warning in KSP.log (`MechJeb texts:`).
 
 ## Settings
 
@@ -345,6 +353,7 @@ GPL v3, see [LICENSE](LICENSE) (MechJeb2 is GPL v3 too). Author: Geny.
     - **Двигатели посадки**: для каждой группы «Вакуум: да/нет» и «Атмосфера: да/нет» с режимом топлива; ничего не выбрано — автопилот делит сам (ракетные в вакууме, воздушные в воздухе).
     - **Профили посадки** по телам: все настройки, высота поджига, план торможения и двигатели — под именем, общие для всех сейвов.
     - Ограничения: не стартует, если у двигателя KSPIE топлива меньше 5 % (пустой двигатель KSPIE запирает газ всему кораблю); защиты от WasteHeat на импульсах нет — долгий импульс KSPIE на полном газе может перегреть корабль (поворот за 3000 м/с взорвал тестовый корабль через 20 с); запас Δv на поворот и уклон в точке посадки не проверяются.
+11. **Округление полярного подъёма** (автопилот подъёма MechJeb): после полюса узел больше не идёт против хода, а у самой северной точки орбиты не тратит Δv вбок ради малой ошибки наклонения. **Тексты MechJeb из его кода** («RCS Burn», «Kill Rotation», «change eccentricity» и др.) идут через словарь мода — в русской игре по-русски; эксцентриситет цели — числом, а не «0s»; окна «Orbit Info» и т. п., созданные английской игрой, — с русскими именами.
 
 Мод можно ставить и убирать в идущую игру: он не добавляет модулей деталям.
 

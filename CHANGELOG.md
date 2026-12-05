@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1 — 2026-12-05
+
+- Fix (MechJeb's classic ascent): the circularization node of a polar ascent pointed against the motion when the
+  apoapsis came after the pole (−6935 m/s instead of +168 m/s in a test to 390 km at 90°). MechJeb folds an
+  inclination fix into that burn and reads +90° as "going north" there, so on the southbound half it turned the orbit
+  round. Now the fix takes the way the vessel goes at the apoapsis (the cheaper of +i and −i, as MechJeb does for the
+  launch heading). Where the fix would turn the velocity by more than twice the inclination error plus 0.5° (an
+  apoapsis near the highest latitude of the orbit), it is left out and the node is a plain circularization: an error of
+  0.2° there made MechJeb burn 384 m/s (354 of them sideways) instead of 168. The maneuver planner's "change
+  inclination" keeps MechJeb's meaning of the sign. One `circularization:` line in KSP.log per node; a left-out fix of
+  more than 0.5° is also told on screen (the error stays after the burn: a node near the equator fixes it cheaper). If the
+  fix cannot be counted, the node is a plain circularization too (a warning in the log), never MechJeb's own.
+- MechJeb's texts written in its code, not in its dictionary, go through this mod's dictionary (a Russian game showed them in
+  English; an English game sees no change): the maneuver planner's "RCS Burn", "Kill Rotation" and the "s" after the lead
+  time, the "change eccentricity" operation and its "New eccentricity:" box, the bi-impulsive transfer's "Plan insertion
+  burn", "Rendezvous", "Transfer" and "sec". A string a newer MechJeb no longer has stays as it is, with a warning.
+- The target's eccentricity in MechJeb's info windows is a number (0.017) instead of a time ("0s").
+- MechJeb's info windows made by an English game ("Orbit Info", "Target Orbit Info", …) show the name of the game's language
+  (menu, window title, button tooltip); the name saved in MechJeb's settings is not changed.
+- Russian: «РСУ» instead of «RCS» in the mod's texts, as in the stock Russian game and in MechJeb.
+- The warnings "not installed" / "no checkbox" / "no row" of the mod's Harmony patches name the real cause (Harmony
+  wraps it; the log said "Exception has been thrown by the target of an invocation").
+
 ## 0.2.0 — 2026-11-29
 
 Highlights (details below):

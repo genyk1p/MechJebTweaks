@@ -238,7 +238,7 @@ namespace MechJebTweaks.Ascent
             }
             catch (Exception e)
             {
-                Log.Warning($"ascent ranges: no list in the ascent path editor: {e.Message}");
+                Log.Warning($"ascent ranges: no list in the ascent path editor: {(e.InnerException ?? e).Message}");
             }
         }
 

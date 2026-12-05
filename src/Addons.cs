@@ -32,6 +32,16 @@ namespace MechJebTweaks
             Ascent.AscentRanges.Apply();
             Ascent.RadiatorControl.Apply();
             Ascent.AscentUnlock.Apply();
+            Ascent.CircularizeInclination.Apply();
+            try
+            {
+                Texts.MechJebTexts.Apply();
+            }
+            catch (System.Exception e)
+            {
+                // a MechJeb without one of the patched classes throws on entering Apply; the warp row below must still go in
+                Log.Warning($"MechJeb texts not patched, this MechJeb version is not supported: {e}");
+            }
 
             try
             {

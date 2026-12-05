@@ -69,7 +69,7 @@ namespace MechJebTweaks.Ascent
             }
             catch (Exception e)
             {
-                Log.Warning($"radiators by atmosphere: no checkbox in Ascent Settings: {e.Message}");
+                Log.Warning($"radiators by atmosphere: no checkbox in Ascent Settings: {(e.InnerException ?? e).Message}");
             }
         }
 

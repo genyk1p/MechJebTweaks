@@ -1,4 +1,4 @@
-MechJeb Tweaks 0.2.0
+MechJeb Tweaks 0.2.1
 
 Additions to MechJeb2 (MechJeb's own files are not modified):
 - warp guard: no on-rails warp while engines still give thrust;
@@ -10,7 +10,9 @@ Additions to MechJeb2 (MechJeb's own files are not modified):
 - auto physics warp for MechJeb's maneuver nodes;
 - "Black box" window for bug reports;
 - ascent: altitude ranges with their own settings and engines, ascent profiles, a part overheat
-  guard, KSPIE radiators folded in the atmosphere;
+  guard, KSPIE radiators folded in the atmosphere; a circularization node that does not point
+  against the motion after the pole;
+- MechJeb's texts written in its code go through the dictionary (translated games);
 - "Landing (Geny)" window: landing autopilot for bodies with an atmosphere (tail first, on the
   engines, onto a chosen point), with plane turns, landing engines and profiles per body.
 Settings: Settings.cfg in this folder. Details: https://github.com/genyk1p/MechJebTweaks
