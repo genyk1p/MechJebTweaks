@@ -56,7 +56,7 @@ namespace MechJebTweaks.Rendezvous
         public override string IconName() => "Rendezvous Offset";
 
         protected override bool IsSpaceCenterUpgradeUnlocked() =>
-            Vessel.patchedConicsUnlocked() && Settings.TechUnlocked(Settings.RendezvousOffsetUnlockTech);
+            Vessel.patchedConicsUnlocked() && Unlock.Unlocks.RendezvousOffset;
 
         protected override GUILayoutOption[] WindowOptions() => new[] { GUILayout.Width(300f), GUILayout.Height(150f) };
 

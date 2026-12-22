@@ -243,8 +243,14 @@ A few MechJeb texts are written in its code rather than in its dictionary, so a 
 `GameData/MechJebTweaks/Settings.cfg`:
 
 The windows that open with a tech node (`UnlockTech` below) are also told in the tech tree, as MechJeb tells its own: a
-«features» part in that node (never in the VAB) says what the window does. The part follows the setting — the first node listed;
+«features» part in that node (never in the VAB) says what the window does. The part follows the setting — the first node listed that can be researched in the game's tech tree;
 a window switched off or opening without a node has none (`Parts/Features.cfg`, set at the main menu).
+
+**Other tech trees.** The nodes below are the stock tree's. A tree mod may move the parts into nodes of its own and leave the
+stock ones hidden and empty, never to be researched (Gradual Progression Tech Tree). When every node of a window's `UnlockTech` is like that,
+the window opens with the node this tree gives to MechJeb's own window of the kind (docking, rendezvous, landing; read from
+MechJeb's `unlockTechs` after ModuleManager), else with any node of a probe core with a full SAS, else without a node (KSP.log, `unlocks:`).
+Your own nodes in `UnlockTech` still come first; an empty node that the tree shows counts, it can be researched.
 
 | Node / key | Default | Meaning |
 |---|---|---|
@@ -266,7 +272,7 @@ a window switched off or opening without a node has none (`Parts/Features.cfg`, 
 | `DOCKING / Warp50MaxParts`, `Warp10MaxParts`, `Warp5MaxParts` | `150`, `400`, `800` | Warp limit by parts within MaxRange: 50x, 10x, 5x, more — no warp. |
 | `DOCKING / FarSpeedMax`, `TouchSpeedMax` | `5`, `0.5` | Caps of the recommended speeds, m/s. |
 | `DOCKING / BrakeDistance`, `TouchStopDistance`, `SafetyFactor` | `100`, `10`, `2` | Braking room for the far approach and for touchdown, m, and the margin. |
-| `ASCENT_MENU / UnlockTech` | `unmannedTech` | Tech node(s) that unlock MechJeb's ascent window (empty = MechJeb's own behaviour: MechJeb 2.15 shows it from the start, its config names the window by its old class). |
+| `ASCENT_MENU / UnlockTech` | `unmannedTech` | Tech node(s) that unlock MechJeb's ascent window (empty = MechJeb's own behaviour). For vessels built before MechJeb 2.15.4, which keep the window from the start; in a tech tree where nobody gets to the node MechJeb decides. |
 | `LANDING_GENY / Enabled`, `UnlockTech` | `true`, `largeUnmanned` | Show the "Landing (Geny)" window; tech node(s) that unlock it (empty = always). |
 | `LANDING_GENY / GateAltitude` | `5000` | The prediction shows the speeds this high above the target, m. |
 | `LANDING_GENY / Check…` | | Thresholds of the vessel check (pressure, Mach, angles, thrust to weight, slope). |
@@ -317,7 +323,8 @@ GPL v3, see [LICENSE](LICENSE) (MechJeb2 is GPL v3 too). Author: Geny.
 
 Небольшие доработки MechJeb, файлы самого MechJeb не изменяются. Каждую часть можно выключить в `Settings.cfg`. Окна, которые
 открываются узлом дерева технологий, названы в дереве, как свои называет MechJeb: в узле стоит «деталь-возможность» (в VAB её
-нет) с описанием окна; узел — первый из `UnlockTech` окна.
+нет) с описанием окна; узел — первый из `UnlockTech` окна, который можно изучить. С чужим деревом технологий, где эти узлы пусты и недоступны, окна открываются узлом таких же окон MechJeb, а нет и его —
+любым узлом зонда с полным SAS.
 
 1. **Защита варпа.** MechJeb не включает ускорение времени (on-rails варп), пока двигатели ещё дают тягу, и ждёт ещё 2 секунды после того, как погаснет последний. Остаток дросселя, когда он уже ничтожен, обнуляет сам. Особенно важно для KSPIE: его двигатели продолжают тянуть весь варп с тем дросселем, что был при входе в варп. KSPIE для мода не обязателен. Работает во всех автопилотах MechJeb. Заодно исправлено зависание автопилота посадки на 1x перед сходом с низкой орбиты: MechJeb ждал, пока корабль перестанет вращаться, а корабль, держащий ретроград, вращается вместе с орбитой (на низких орбитах Муны быстрее порога MechJeb).
 2. **Окно «Планировщик осторожного сближения (Geny)»** в списке окон MechJeb. Задаёшь дистанцию (по умолчанию 100 м), и три кнопки строят манёвры с безопасным запасом: «Гомановский переход с промахом» (траектория проходит мимо цели на этой дистанции), «Коррекция курса с промахом» и «Совместить скорости на дистанции» (торможение заканчивается на этой дистанции, а не в точке сближения). Манёвры считаются от орбиты после последнего запланированного манёвра и добавляются в конец, как в планировщике манёвров MechJeb. Ещё в окне есть относительное наклонение, кнопка «Выровнять плоскости» (в ближайшем узле) и «Новая орбита от цели на N км». Это круговая орбита на N км выше орбиты цели, а при минусе — ниже (MechJeb считает такую высоту от поверхности). Если орбита уходит под поверхность, окно выдаёт ошибку.

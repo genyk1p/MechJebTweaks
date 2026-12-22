@@ -83,7 +83,7 @@ namespace MechJebTweaks.Landing
 
         public override string IconName() => "Landing Geny";
 
-        protected override bool IsSpaceCenterUpgradeUnlocked() => Settings.TechUnlocked(Settings.LandingUnlockTech);
+        protected override bool IsSpaceCenterUpgradeUnlocked() => Unlock.Unlocks.Landing;
 
         protected override GUILayoutOption[] WindowOptions() => new[] { GUILayout.Width(380f), GUILayout.Height(150f) };
 

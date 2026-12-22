@@ -16,7 +16,7 @@ namespace MechJebTweaks.Recorder
 
         public override string IconName() => "Black Box";
 
-        protected override bool IsSpaceCenterUpgradeUnlocked() => Settings.TechUnlocked(Settings.RecorderUnlockTech);
+        protected override bool IsSpaceCenterUpgradeUnlocked() => Unlock.Unlocks.Recorder;
 
         protected override GUILayoutOption[] WindowOptions() => new[] { GUILayout.Width(260f), GUILayout.Height(60f) };
 

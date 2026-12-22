@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2 — 2026-12-22
+
+- Other tech trees: the docking, the rendezvous with offset and the landing windows waited for a node of the stock tree by its name. A
+  tree mod that moves the parts into nodes of its own and leaves the stock ones hidden and empty (Gradual Progression Tech Tree) locked them
+  for good. Now a node nobody can get to does not count: the window opens with the node the tree gives to MechJeb's own window of the kind, else
+  with any node of a probe core with a full SAS, else without a node (`unlocks:` in KSP.log). The «features» in the tech tree stand in
+  those nodes too. The stock tree and your own `UnlockTech` work as before.
+- MechJeb's own ascent window is not locked by this mod in such a tree: MechJeb decides.
+- Built against MechJeb 2.15.4.1.
+
 ## 0.2.1 — 2026-12-05
 
 - Fix (MechJeb's classic ascent): the circularization node of a polar ascent pointed against the motion when the

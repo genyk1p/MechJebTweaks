@@ -6,11 +6,11 @@ using MuMech;
 namespace MechJebTweaks.Ascent
 {
     /// <summary>
-    /// Locks MechJeb's ascent window until a tech node is researched (career/science). MechJeb's own config sets
-    /// unmannedTech on MechJebModuleAscentGuidance, the window's old name; the window is MechJebModuleAscentMenu now,
-    /// so it gets no tech node and is there from the start. Checked in code rather than by a config patch: MechJeb
-    /// saves unlockTechs with each vessel, so vessels already built would keep the window. A postfix on
-    /// ComputerModule.IsSpaceCenterUpgradeUnlocked, which the ascent window does not override.
+    /// Locks MechJeb's ascent window until a tech node is researched (career/science). Before 2.15.4 MechJeb's config set
+    /// unmannedTech on MechJebModuleAscentGuidance, the window's old name, so MechJebModuleAscentMenu got no node and was there
+    /// from the start. 2.15.4 names it right, but MechJeb saves unlockTechs with each vessel: the ones built before keep the
+    /// window, so it is checked here too. In a tech tree where the node is dead (Unlock.UnlockGate) nothing is added: MechJeb
+    /// decides. A postfix on ComputerModule.IsSpaceCenterUpgradeUnlocked, which the ascent window does not override.
     /// </summary>
     internal static class AscentUnlock
     {
@@ -23,6 +23,7 @@ namespace MechJebTweaks.Ascent
                 Log.Info("ascent window unlock: no tech node in Settings.cfg, left to MechJeb");
                 return;
             }
+            if (!Unlock.Unlocks.LocksAscent) return;   // said by Unlocks: nobody gets to the node in this tech tree
             try
             {
                 MethodInfo target = AccessTools.Method(typeof(ComputerModule), "IsSpaceCenterUpgradeUnlocked");
@@ -38,7 +39,7 @@ namespace MechJebTweaks.Ascent
         private static void Postfix(ComputerModule __instance, ref bool __result)
         {
             if (__result && __instance is MechJebModuleAscentMenu)
-                __result = Settings.TechUnlocked(Settings.AscentUnlockTech);
+                __result = Unlock.Unlocks.Ascent;
         }
     }
 }

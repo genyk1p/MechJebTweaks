@@ -10,6 +10,7 @@ namespace MechJebTweaks
         private void Start()
         {
             Settings.Load();
+            Unlock.Unlocks.Read();
             TechTreeFeatures.Apply();
 
             if (Settings.WarpGuardEnabled)

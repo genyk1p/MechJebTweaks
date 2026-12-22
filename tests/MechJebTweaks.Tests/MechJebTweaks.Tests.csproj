@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Tests of the mod's logic without KSP, Unity or MechJeb (src/*/Core/*.cs linked in).
+    Run: dotnet test KSPMods/MechJebTweaks/tests/MechJebTweaks.Tests
+    Outside src/: the mod's project takes every .cs under src/.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\**\Core\*.cs" Link="Linked\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

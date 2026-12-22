@@ -32,9 +32,10 @@ namespace MechJebTweaks
     /// <summary>
     /// The mod's «features» in the tech tree (GameData/MechJebTweaks/Parts/Features.cfg), as MechJeb's own
     /// (mumech_MJ2_AR202_features1…4): a part kept out of the VAB (<see cref="FeaturesEditorFilter"/>) that says which node opens
-    /// one of the mod's windows. Its node is
-    /// the window's UnlockTech of Settings.cfg — the first node listed, since the window opens with any of them — set at the main
-    /// menu once the settings are read, before any game is loaded, so the tech tree puts the part there. A window switched off,
+    /// one of the mod's windows. Its node is the
+    /// one the window waits for in this tech tree (Unlock.UnlockGate.LineNode: the first node of UnlockTech in Settings.cfg that can be researched, or
+    /// the cheapest of these found in their place), set at the main menu once the settings are read, before any game is loaded, so the
+    /// tech tree puts the part there. A window switched off,
     /// or one that opens without a node, hides its part (TechHidden). The parts need MechJeb (:NEEDS[MechJeb2]); without it
     /// there is nothing to place.
     /// </summary>
@@ -42,10 +43,10 @@ namespace MechJebTweaks
     {
         public static void Apply()
         {
-            Place("MechJebTweaks.Feature.Docking", Settings.DockingEnabled, Settings.DockingUnlockTech, "docking");
-            Place("MechJebTweaks.Feature.RendezvousOffset", Settings.RendezvousOffsetEnabled, Settings.RendezvousOffsetUnlockTech,
+            Place("MechJebTweaks.Feature.Docking", Settings.DockingEnabled, Unlock.Unlocks.DockingLine, "docking");
+            Place("MechJebTweaks.Feature.RendezvousOffset", Settings.RendezvousOffsetEnabled, Unlock.Unlocks.RendezvousOffsetLine,
                 "rendezvous with offset");
-            Place("MechJebTweaks.Feature.Landing", Settings.LandingEnabled, Settings.LandingUnlockTech, "landing");
+            Place("MechJebTweaks.Feature.Landing", Settings.LandingEnabled, Unlock.Unlocks.LandingLine, "landing");
         }
 
         /// <summary>A «features» part, ours or MechJeb's (KSP's names: "_" of the config's name turned into ".").</summary>
@@ -53,15 +54,8 @@ namespace MechJebTweaks
             p?.name != null && (p.name.StartsWith("MechJebTweaks.Feature.", StringComparison.Ordinal)
                                 || p.name.StartsWith("mumech.MJ2.AR202.features", StringComparison.Ordinal));
 
-        /// <summary>The first node of an UnlockTech list (the separators of Settings.TechUnlocked); null — none.</summary>
-        internal static string FirstTech(string techs)
-        {
-            string[] ids = (techs ?? string.Empty).Split(new[] { ' ', ',', ';', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            return ids.Length > 0 ? ids[0] : null;
-        }
-
         /// <summary>The part's node (KSP's name of it — "_" of the config's name turned into "."), or hidden.</summary>
-        private static void Place(string partName, bool enabled, string techs, string window)
+        private static void Place(string partName, bool enabled, string node, string window)
         {
             try
             {
@@ -71,7 +65,6 @@ namespace MechJebTweaks
                     Log.Info($"tech tree: no part {partName} for the {window} window (MechJeb not installed?)");
                     return;
                 }
-                string node = FirstTech(techs);
                 if (!enabled || node == null)
                 {
                     ap.TechHidden = true;

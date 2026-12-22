@@ -266,25 +266,6 @@ namespace MechJebTweaks
         public static double LandingCheckTipBad = 5;
         public static double LandingCheckTipWarn = 15;
 
-        // ---- unlocks ----
-
-        /// <summary>
-        /// Is any of the given tech nodes researched? Empty list, sandbox or no R&amp;D yet: unlocked.
-        /// Checked in code rather than through MechJeb's unlockTechs config: that one is saved with
-        /// each vessel, so vessels already in flight would keep the window unlocked.
-        /// </summary>
-        public static bool TechUnlocked(string techs)
-        {
-            string[] ids = (techs ?? string.Empty).Split(new[] { ' ', ',', ';', '\t' }, System.StringSplitOptions.RemoveEmptyEntries);
-            if (ids.Length == 0 || HighLogic.CurrentGame == null || HighLogic.CurrentGame.Mode == Game.Modes.SANDBOX
-                || ResearchAndDevelopment.Instance == null)
-                return true;
-            foreach (string id in ids)
-                if (ResearchAndDevelopment.GetTechnologyState(id) == RDTech.State.Available)
-                    return true;
-            return false;
-        }
-
         // ---- DOCKING ----
 
         public static bool DockingEnabled = true;

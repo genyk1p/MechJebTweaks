@@ -8,3 +8,5 @@ dist/
 .vs/
 .vscode/
 *.user
+tests/**/bin/
+tests/**/obj/

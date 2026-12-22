@@ -29,7 +29,7 @@ namespace MechJebTweaks.Docking
         public override string IconName() => "Docking Assist";
 
         // MechJeb hides a window whose unlock check fails (career/science; sandbox has everything).
-        protected override bool IsSpaceCenterUpgradeUnlocked() => Settings.TechUnlocked(Settings.DockingUnlockTech);
+        protected override bool IsSpaceCenterUpgradeUnlocked() => Unlock.Unlocks.Docking;
 
         protected override GUILayoutOption[] WindowOptions() => new[] { GUILayout.Width(340f), GUILayout.Height(150f) };
 
