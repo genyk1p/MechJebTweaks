@@ -55,6 +55,8 @@ namespace MechJebTweaks.Landing
 
         /// <summary>Burns this close to now are not planned (time to turn), s.</summary>
         public const double NodeLead = 120;
+        /// <summary>The turns are looked for over this many entry orbits at most.</summary>
+        private const double MaxOrbits = 80;
         /// <summary>The turn burn at least this long before the deorbit burn, s.</summary>
         public const double DeorbitGap = 600;
 
@@ -91,19 +93,60 @@ namespace MechJebTweaks.Landing
         // ---------------------------------------------------------------- the circle and the fall
 
         /// <summary>
-        /// The vessel's orbit as a circle when it is one (eccentricity below 0.01), else the entry orbit it will be put
-        /// on: its plane, the vessel's direction now, the entry altitude. exact: the first.
+        /// The entry orbit the vessel will be on, a circle in its present plane, and from when (ready): by the burns of LandingAutopilot.PlanNext. On the
+        /// way there the vessel goes round to another point and the body turns under it (the passes were counted from now: from 150-250 km up the
+        /// picked one was gone in half of the cases once the vessel was down on the entry orbit).
         /// </summary>
-        public static Circle CircleOf(Vessel vessel, double now, out bool exact)
+        public static Circle CircleOf(Vessel vessel, double now, out double ready)
         {
             Orbit orbit = vessel.orbit;
             CelestialBody body = orbit.referenceBody;
+            const double tolerance = LandingAutopilot.EntryTolerance;
+            double radius = body.Radius + DeorbitSettings.EntryAltitudeFor(body);
             Vector3d r = orbit.WorldBCIPositionAtUT(now), v = orbit.WorldOrbitalVelocityAtUT(now);
-            exact = orbit.eccentricity < 0.01;
-            double radius = exact ? orbit.semiMajorAxis : body.Radius + DeorbitSettings.EntryAltitudeFor(body);
+            Vector3d at = r;
+            ready = now;
+            double HalfTo(double from, double to) => Math.PI * Math.Sqrt(Math.Pow(0.5 * (from + to), 3) / body.gravParameter);
+            double Next(bool apoapsis)
+            {
+                double first = now + LandingAutopilot.BurnLead;
+                // On the way in, before the capture, there are no apsides to wait for (MechJeb throws on the apoapsis of a hyperbola).
+                if (orbit.eccentricity >= 1 || orbit.eccentricity < 1e-4)
+                    return first;
+                double apsis = apoapsis ? orbit.NextApoapsisTime(now) : orbit.NextPeriapsisTime(now);
+                if (double.IsNaN(apsis))
+                    return first;
+                while (apsis < first)
+                    apsis += orbit.period;
+                return apsis;
+            }
+
+            bool high = orbit.PeR > radius + tolerance, apoapsisHigh = orbit.ApR > radius + tolerance, apoapsisLow = orbit.ApR < radius - tolerance;
+            bool there = Math.Abs(orbit.ApR - radius) <= tolerance && Math.Abs(orbit.PeR - radius) <= tolerance;
+            if (there)
+                radius = orbit.semiMajorAxis;
+            else if (high || apoapsisLow)
+            {
+                // the periapsis down to the entry altitude (from the apoapsis), or the apoapsis up to it (from the periapsis): there half an ellipse later
+                double burn = Next(high);
+                at = orbit.WorldBCIPositionAtUT(burn);
+                ready = burn + HalfTo(at.magnitude, radius);
+                at = -at;
+            }
+            else
+            {
+                // one apsis is there already: made circular at it
+                ready = Next(!apoapsisHigh);
+                at = orbit.WorldBCIPositionAtUT(ready);
+                if (apoapsisHigh && orbit.PeR < radius - tolerance)
+                {
+                    ready += HalfTo(at.magnitude, radius);
+                    at = -at;
+                }
+            }
             return new Circle
             {
-                R0 = r.normalized, H = Vector3d.Cross(r, v).normalized, UT0 = now, Radius = radius,
+                R0 = at.normalized, H = Vector3d.Cross(r, v).normalized, UT0 = ready, Radius = radius,
                 Rate = Math.Sqrt(body.gravParameter / (radius * radius * radius))
             };
         }
@@ -132,7 +175,8 @@ namespace MechJebTweaks.Landing
 
         /// <summary>
         /// Every pass (landing UT within from..to) whose landing point is abeam the target, with the low turn that puts
-        /// it on the target; passes whose turn cannot be burned in time are left out.
+        /// it on the target; passes whose turn cannot be burned in time are left out, but for those that need none (within FineCross: NodeUT is NaN when there is
+        /// no time for one). target: its direction now; from: the vessel is on the circle.
         /// </summary>
         public static List<Turn> LowTurns(CelestialBody body, Circle c, FallModel f, Vector3d target, double now, double from, double to)
         {
@@ -141,7 +185,7 @@ namespace MechJebTweaks.Landing
             double Ahead(double land) => AngleAbout(Landing(c, f, land - f.Tau), WithBody(body, target, land - now), c.H);
 
             double step = c.Period / 36;
-            double start = Math.Max(from, now + NodeLead + DeorbitGap + f.Tau);
+            double start = from + LandingAutopilot.BurnLead + f.Tau;
             double prevT = start, prev = Ahead(start);
             // One step past the end: a pass just before it is bracketed whatever the grid's phase.
             for (double t = start + step; t <= to + step; t += step)
@@ -159,7 +203,7 @@ namespace MechJebTweaks.Landing
                             hi = mid;
                     }
                     double land = 0.5 * (lo + hi);
-                    Turn turn = land <= to ? LowTurn(body, c, f, target, now, land) : null;
+                    Turn turn = land <= to ? LowTurn(body, c, f, target, now, from, land) : null;
                     if (turn != null)
                         turns.Add(turn);
                 }
@@ -170,7 +214,7 @@ namespace MechJebTweaks.Landing
         }
 
         /// <summary>The low turn for a pass abeam the target: about the axis a quarter orbit before the landing point, burned on the earliest pass over it.</summary>
-        private static Turn LowTurn(CelestialBody body, Circle c, FallModel f, Vector3d target, double now, double land)
+        private static Turn LowTurn(CelestialBody body, Circle c, FallModel f, Vector3d target, double now, double from, double land)
         {
             Vector3d l = Landing(c, f, land - f.Tau);
             Vector3d inPlane = (l - Vector3d.Dot(l, c.H) * c.H).normalized;
@@ -183,13 +227,14 @@ namespace MechJebTweaks.Landing
                 phase += 2 * Math.PI;
             double first = c.UT0 + phase / c.Rate;
             double node = double.NaN;
-            for (double t = first - c.Period; t < deorbit; t += c.Period / 2)
-                if (t >= now + NodeLead && t <= deorbit - DeorbitGap)
+            first -= Math.Ceiling((first - from) / c.Period) * c.Period;
+            for (double t = first; t < deorbit; t += c.Period / 2)
+                if (t >= from + NodeLead && t <= deorbit - DeorbitGap)
                 {
                     node = t;
                     break;
                 }
-            if (double.IsNaN(node))
+            if (double.IsNaN(node) && Math.Abs(angle) * body.Radius > LandingAutopilot.FineCross)
                 return null;
             double dv = 2 * c.Speed * Math.Sin(Math.Abs(angle) / 2);
             return new Turn { LandUT = land, DeorbitUT = deorbit, Angle = angle, Axis = axis, NodeUT = node, TurnDeltaV = dv, DeltaV = dv };
@@ -344,6 +389,8 @@ namespace MechJebTweaks.Landing
         internal class Option
         {
             public Turn Turn;
+            /// <summary>Low: which of the waits it is for (1 - the usual one): the same in every count, unlike <see cref="Window"/>.</summary>
+            public int Wait;
             /// <summary>Low: the landing at most this long from now, s. High: the apoapsis radius, m.</summary>
             public double Window, ApoapsisRadius;
             public double BurnSeconds;
@@ -364,8 +411,7 @@ namespace MechJebTweaks.Landing
         /// Whether the plane needs turning, and the ways to do it: low turns for landings within longer and longer waits
         /// (each kept only if clearly cheaper), and the best high turn (if cheaper than the low ones).
         /// </summary>
-        /// <param name="defaultWait">how long the deorbit is waited for without a turn, s (the landing is a fall later)</param>
-        public static Choice Options(Vessel vessel, double defaultWait, double crossLimit)
+        public static Choice Options(Vessel vessel, double crossLimit)
         {
             var watch = Stopwatch.StartNew();
             var choice = new Choice();
@@ -378,7 +424,8 @@ namespace MechJebTweaks.Landing
                 return choice;
             }
             double now = Planetarium.GetUniversalTime();
-            Circle c = CircleOf(vessel, now, out _);
+            DeorbitPlanner.MeasureEntryBrake(vessel);
+            Circle c = CircleOf(vessel, now, out double ready);
             FallModel f = Fall(vessel, c);
             if (f == null)
             {
@@ -386,9 +433,11 @@ namespace MechJebTweaks.Landing
                 return choice;
             }
             Vector3d target = body.GetSurfaceNVector(snap.TargetLatitude, snap.TargetLongitude);
-            double defaultUntil = now + defaultWait + f.Tau;
+            double defaultUntil = ready + LandingAutopilot.DefaultDeorbitWait(vessel.orbit, c.Period) + f.Tau;
             double day = Math.Abs(body.rotationPeriod) > 0 ? Math.Abs(body.rotationPeriod) : 6 * 3600;
-            List<Turn> low = LowTurns(body, c, f, target, now, now, now + 4 * day);
+            // four turns of the body, but no more than MaxOrbits: with a day of weeks the search took seconds
+            double last = ready + Math.Min(4 * day, MaxOrbits * c.Period);
+            List<Turn> low = LowTurns(body, c, f, target, now, ready, last);
 
             choice.Default = Cheapest(low, defaultUntil);
             if (choice.Default != null && Math.Abs(choice.Default.Angle) * body.Radius <= crossLimit)
@@ -399,13 +448,16 @@ namespace MechJebTweaks.Landing
             }
 
             double cheapest = double.MaxValue;
-            foreach (double until in new[] { defaultUntil, now + day / 2, now + day, now + 2 * day, now + 4 * day })
+            int kind = 0;
+            foreach (double wait in new[] { defaultUntil, ready + day / 2, ready + day, ready + 2 * day, last })
             {
+                kind++;
+                double until = Math.Min(wait, Math.Max(last, defaultUntil));
                 Turn t = Cheapest(low, until);
                 if (t == null || t.DeltaV > 0.9 * cheapest)
                     continue;
                 cheapest = t.DeltaV;
-                choice.Options.Add(new Option { Turn = t, Window = until - now, BurnSeconds = BurnSeconds(vessel, t.TurnDeltaV) });
+                choice.Options.Add(new Option { Turn = t, Wait = kind, Window = until - now, BurnSeconds = BurnSeconds(vessel, t.TurnDeltaV) });
             }
 
             Turn high = null;
@@ -415,7 +467,7 @@ namespace MechJebTweaks.Landing
                 double radius = times * c.Radius;
                 if (radius > 0.8 * soi)
                     break;
-                Turn t = HighTurn(body, c, f, target, now, now, radius, now + 4 * day);
+                Turn t = HighTurn(body, c, f, target, now, ready, radius, last);
                 if (t != null && (high == null || t.DeltaV < high.DeltaV))
                     high = t;
             }

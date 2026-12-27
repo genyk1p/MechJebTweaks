@@ -87,6 +87,7 @@ namespace MechJebTweaks.Ascent
         public static void LoadFrom(ConfigNode node)
         {
             _loaded = true;
+            RangesGui.ForgetPath();   // another list, not an edit of this one
             Ranges.Clear();
             Enabled = false;
             node.TryGetValue("enabled", ref Enabled);
@@ -194,7 +195,7 @@ namespace MechJebTweaks.Ascent
         public static void Bounds(MechJebCore core, int index, out double bottom, out double top)
         {
             double vertical = VerticalEnd(core);
-            bottom = index == 0 ? 0 : index == 1 ? vertical : Ranges[index - 1].Top.Val;
+            bottom = index == 0 ? 0 : index == 1 ? vertical : Math.Max(vertical, Ranges[index - 1].Top.Val);
             top = index == 0 ? vertical : Ranges[index].Top.Val;
         }
 
@@ -239,6 +240,17 @@ namespace MechJebTweaks.Ascent
             catch (Exception e)
             {
                 Log.Warning($"ascent ranges: no list in the ascent path editor: {(e.InnerException ?? e).Message}");
+            }
+            try
+            {
+                harmony.Patch(AccessTools.Method(typeof(ComputerModule), nameof(ComputerModule.OnSave)),
+                    prefix: new HarmonyMethod(typeof(RangeRunner), nameof(RangeRunner.BeforeSave)),
+                    finalizer: new HarmonyMethod(typeof(RangeRunner), nameof(RangeRunner.AfterSave)));
+                Log.Info("ascent ranges: patched ComputerModule.OnSave (MechJeb writes the player's own settings, not a range's)");
+            }
+            catch (Exception e)
+            {
+                Log.Error($"ascent ranges: a vessel lost in its ascent leaves the settings of a range to every vessel: {(e.InnerException ?? e).Message}");
             }
         }
 
@@ -288,6 +300,11 @@ namespace MechJebTweaks.Ascent
         private static int _applied = NotRunning;
         private static int _appliedVersion;
         private static int _enginesPending = -1;
+        /// <summary>What went into MechJeb last: a value that differs from it since is the player's change.</summary>
+        private static RangeSettings _put;
+        /// <summary>Ticks till the range is put in once more: on a return to the vessel MechJeb reads its files over it in the same tick.</summary>
+        private static int _again;
+        private const int AgainTicks = 5;
         private static bool _stagedOnGround;
 
         private static bool AnyEngineLit(Vessel vessel)
@@ -315,6 +332,75 @@ namespace MechJebTweaks.Ascent
         public static int CurrentIndex => Running ? _applied : -1;
 
         public static RangeSettings Defaults => _defaults;
+
+        /// <summary>
+        /// MechJeb writes its settings to files every few seconds, also while a range's sit in it. The part with MechJeb lost then, or the game gone, they stayed MechJeb's own for
+        /// every vessel. So for the length of the writing the player's own are in.
+        /// </summary>
+        internal static void BeforeSave(ComputerModule __instance, out Held __state)
+        {
+            __state = null;
+            if (!Running || _defaults == null || !(__instance is MechJebModuleThrustController || __instance is MechJebModuleAscentSettings) || __instance.Core != _core)
+                return;
+            try
+            {
+                RangeSettings live = RangeSettings.Capture(_core);
+                __state = new Held { Live = live, Texts = Array.ConvertAll(RangeSettings.Fields(_core), f => f.TextConfig) };
+                TakeChanges(live);
+                _defaults.Put(_core);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"ascent ranges: MechJeb writes the settings of the range as its own: {e}");
+            }
+        }
+
+        internal static void AfterSave(Held __state)
+        {
+            if (__state == null || _core == null)
+                return;
+            __state.Live.Put(_core);
+            // «2.» half typed stays «2.»
+            EditableDoubleMult[] fields = RangeSettings.Fields(_core);
+            for (int i = 0; i < fields.Length; i++)
+                fields[i].TextConfig = __state.Texts[i];
+        }
+
+        /// <summary>What was in MechJeb before its writing: the values, and the texts of its fields.</summary>
+        internal sealed class Held
+        {
+            public RangeSettings Live;
+            public string[] Texts;
+        }
+
+        /// <summary>What the player has changed in MechJeb's own windows during the ascent stays after it.</summary>
+        private static void TakeChanges(RangeSettings live)
+        {
+            if (_put == null || _again > 0)
+                return;
+            _defaults.TakeChanges(_put, live);
+            _put = live;
+        }
+
+        private static void PutIn(RangeSettings settings)
+        {
+            settings.Apply(_core);
+            _put = settings.Clone();
+        }
+
+        /// <summary>The first range whose engine settings still matter: all on the ground, in flight from the one the vessel is in; those passed do nothing any more.</summary>
+        internal static int FirstOf(Vessel vessel)
+        {
+            if (vessel == null || OnGround(vessel))
+                return 0;
+            MechJebCore core = vessel.GetMasterMechJeb();
+            if (core == null)
+                return 0;
+            int index = AscentRanges.IndexAt(core, core.VesselState.altitudeTrue);
+            return index < 0 ? AscentRanges.Ranges.Count : index;
+        }
+
+        internal static bool OnGround(Vessel vessel) => vessel.situation == Vessel.Situations.PRELAUNCH || vessel.situation == Vessel.Situations.LANDED;
 
         /// <summary>Why the ascent autopilot was refused last time (engine settings not fitting the vessel), or null.</summary>
         public static string BlockedReason;
@@ -344,7 +430,12 @@ namespace MechJebTweaks.Ascent
                     List<string> problems = EngineGroups.Problems(vessel);
                     if (problems.Count > 0)
                     {
+                        // switched off, the autopilot cuts the throttle: the player may hold it by hand
+                        float throttle = FlightInputHandler.state != null ? FlightInputHandler.state.mainThrottle : 0;
                         core.Ascent.Users.Clear();
+                        if (FlightInputHandler.state != null)
+                            FlightInputHandler.state.mainThrottle = throttle;
+                        vessel.ctrlState.mainThrottle = throttle;
                         BlockedReason = Localizer.Format("#LOC_MJTweaks_EG_Blocked") + "\n" + string.Join("\n", problems);
                         ScreenMessages.PostScreenMessage(Localizer.Format("#LOC_MJTweaks_EG_Blocked"), 6f, ScreenMessageStyle.UPPER_CENTER);
                         Log.Warning($"ascent ranges: {vessel.vesselName}: ascent autopilot not started: {string.Join("; ", problems)}");
@@ -353,7 +444,8 @@ namespace MechJebTweaks.Ascent
                     BlockedReason = null;
                     _core = core;
                     _defaults = RangeSettings.Capture(core);
-                    AscentRanges.Normalize(core);
+                    _put = null;
+                    _again = AgainTicks;
                     Log.Info($"ascent ranges: {vessel.vesselName}: ascent started with {AscentRanges.Ranges.Count} range(s), " +
                              $"turn at {AscentRanges.VerticalEnd(core) / 1000:F2} km");
                 }
@@ -362,7 +454,8 @@ namespace MechJebTweaks.Ascent
                 if (index != _applied || AscentRanges.Version != _appliedVersion)
                 {
                     bool moved = index != _applied;
-                    (index >= 0 ? AscentRanges.Ranges[index].Settings : _defaults).Apply(core);
+                    TakeChanges(RangeSettings.Capture(core));
+                    PutIn(index >= 0 ? AscentRanges.Ranges[index].Settings : _defaults);
                     _applied = index;
                     _appliedVersion = AscentRanges.Version;
                     if (moved)
@@ -374,12 +467,15 @@ namespace MechJebTweaks.Ascent
                     }
                 }
 
+                else if (_again > 0 && --_again == 0)
+                    PutIn(index >= 0 ? AscentRanges.Ranges[index].Settings : _defaults);
+
                 // Not before the launch: range 1 acts right after the staging that lights the engines (one physics
                 // frame later), or after liftoff if no staging came. Applied after liftoff only, engines lit by the
                 // launch staging and stopped by range 1 dropped wolf_cree_kerbin back on the pad (2026-10-18).
                 // The staging event alone did not do it in the game (three launches on 2026-10-18 still lit the
                 // helium engines until liftoff), so on the ground the engines themselves are watched as well.
-                bool onGround = vessel.situation == Vessel.Situations.PRELAUNCH || vessel.situation == Vessel.Situations.LANDED;
+                bool onGround = OnGround(vessel);
                 if (_enginesPending >= 0 && _enginesPending < AscentRanges.Ranges.Count && (!onGround || _stagedOnGround || AnyEngineLit(vessel)))
                 {
                     Log.Info($"ascent ranges: {vessel.vesselName}: engines of range {_enginesPending + 1} applied " +
@@ -404,7 +500,11 @@ namespace MechJebTweaks.Ascent
                 return;
             try
             {
-                _defaults?.Apply(_core);
+                if (_defaults != null)
+                {
+                    TakeChanges(RangeSettings.Capture(_core));
+                    _defaults.Apply(_core);
+                }
             }
             catch (Exception e)
             {
@@ -416,6 +516,8 @@ namespace MechJebTweaks.Ascent
             _stagedOnGround = false;
             _core = null;
             _defaults = null;
+            _put = null;
+            _again = 0;
         }
 
         private static string Describe(int index)
@@ -481,15 +583,28 @@ namespace MechJebTweaks.Ascent
         private static void DrawRows(MechJebCore core)
         {
             AscentRanges.EnsureVertical(core);
-            // Ranges a raised turn start or a lowered top swallowed go away once no text box is being typed in.
-            if (GUIUtility.keyboardControl == 0)
+            // Ranges a raised turn start or a lowered top swallowed go away once no text box is being typed in. Only by an edit made here (ТП-К62): the list is one for every
+            // vessel, and one that turns later, or stands on a hill of an airless body, only passes over the ranges under its turn.
+            string path = PathText(core);
+            if (_pathOf != core)
+            {
+                _pathOf = core;
+                _path = path;
+            }
+            else if (GUIUtility.keyboardControl == 0 && _path != path)
+            {
+                _path = path;
                 AscentRanges.Normalize(core);
+            }
 
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_AR_TurnByAltitude"), GuiUtils.YellowLabel);
             int current = RangeRunner.CurrentIndex;
             for (int i = 0; i < AscentRanges.Ranges.Count; i++)
             {
-                AscentRanges.Bounds(core, i, out double bottom, out _);
+                AscentRanges.Bounds(core, i, out double bottom, out double top);
+                Color colour = GUI.color;
+                if (top <= bottom)
+                    GUI.color = new Color(1, 1, 1, 0.5f);   // under the turn of this vessel: passed over
                 GUILayout.BeginHorizontal();
                 var swatch = new GUIStyle(GUI.skin.label) { normal = { textColor = ColorOf(i, 1f) }, fontStyle = FontStyle.Bold };
                 GUILayout.Label(current == i ? "▶" + (i + 1) : (i + 1) + ".", swatch, GUILayout.Width(26));
@@ -500,7 +615,7 @@ namespace MechJebTweaks.Ascent
                 {
                     GUILayout.Label($"{bottom / 1000:0.##} –", GUILayout.ExpandWidth(false));
                     string before = AscentRanges.Ranges[i].Top.Text;
-                    GuiUtils.SimpleTextField(AscentRanges.Ranges[i].Top, 45f);
+                    GuiUtils.SimpleTextField(AscentRanges.Ranges[i].Top.Typed(), 45f);
                     if (AscentRanges.Ranges[i].Top.Text != before)
                         AscentRanges.Changed();
                     GUILayout.Label(Localizer.Format("#LOC_MJTweaks_AR_Km"), GUILayout.ExpandWidth(true));
@@ -512,9 +627,11 @@ namespace MechJebTweaks.Ascent
                     AscentRanges.Remove(i);
                     RangeSettingsWindow.Closed(i);
                     GUILayout.EndHorizontal();
+                    GUI.color = colour;
                     break;
                 }
                 GUILayout.EndHorizontal();
+                GUI.color = colour;
             }
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_AR_Add")))
                 AscentRanges.Add(core);
@@ -522,22 +639,41 @@ namespace MechJebTweaks.Ascent
             DrawEngineProblems(core.vessel);
         }
 
+        private static MechJebCore _pathOf;
+        private static string _path;
+
+        /// <summary>The next look at the list takes it as it is.</summary>
+        internal static void ForgetPath() => _pathOf = null;
+
+        /// <summary>What the editor sets that moves the start of the turn, and the tops of the ranges.</summary>
+        private static string PathText(MechJebCore core)
+        {
+            MechJebModuleAscentSettings a = core.AscentSettings;
+            var text = new System.Text.StringBuilder();
+            text.Append(a.AutoPath).Append(' ').Append(a.AutoTurnPerc).Append(' ').Append(a.TurnStartAltitude.Val);
+            foreach (AscentRange range in AscentRanges.Ranges)
+                text.Append(' ').Append(range.Top.Val);
+            return text.ToString();
+        }
+
         /// <summary>
         /// Engine settings in the ranges that do not fit this vessel, with a button that resets them to "keep".
         /// Shown under the ranges and in the profiles block; the ascent autopilot will not start while any are left.
         /// </summary>
-        public static void DrawEngineProblems(Vessel vessel)
+        /// <returns>There are some.</returns>
+        public static bool DrawEngineProblems(Vessel vessel)
         {
             if (!AscentRanges.Enabled || vessel == null)
-                return;
+                return false;
             List<string> problems = EngineGroups.Problems(vessel);
             if (problems.Count == 0)
-                return;
+                return false;
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_Warning"), GuiUtils.RedLabel);
             foreach (string problem in problems)
                 GUILayout.Label("• " + problem, GuiUtils.RedLabel);
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_EG_Reset")))
                 EngineGroups.ResetProblems(vessel);
+            return true;
         }
 
         /// <summary>Prefix on the path editor's DrawnPath (repaint only): bands under the red path line.</summary>
@@ -562,6 +698,8 @@ namespace MechJebTweaks.Ascent
                 for (int i = 0; i < AscentRanges.Ranges.Count; i++)
                 {
                     AscentRanges.Bounds(core, i, out double bottom, out double top);
+                    if (top <= bottom)
+                        continue;
                     float yBottom = r.yMax - (float)((bottom + ground) / scaleY);
                     float yTop = r.yMax - (float)((top + ground) / scaleY);
                     if (yBottom <= r.yMin)

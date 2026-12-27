@@ -57,6 +57,11 @@ namespace MechJebTweaks.WarpGuard
                 if (rateIndex <= TimeWarp.CurrentRateIndex)
                     return true;
 
+                if (WarpHold.On)
+                    return false;
+                if (!Settings.WarpGuardEnabled)
+                    return true;
+
                 bool railsWarp = TimeWarp.WarpMode == TimeWarp.Modes.HIGH;
                 if (!railsWarp && !Settings.GuardPhysicsWarp)
                     return true;

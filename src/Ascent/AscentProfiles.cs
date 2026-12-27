@@ -173,7 +173,8 @@ namespace MechJebTweaks.Ascent
                     DrawContents(core);
                 // Engine settings not fitting this vessel (e.g. a profile made for another one): always visible,
                 // the ascent autopilot refuses to start until they are reset.
-                RangesGui.DrawEngineProblems(core.vessel);
+                if (!RangesGui.DrawEngineProblems(core.vessel) && Event.current.type == EventType.Repaint)
+                    RangeRunner.BlockedReason = null;   // reset, switched off, or another vessel
                 if (RangeRunner.BlockedReason != null && !(core.Ascent != null && core.Ascent.Enabled))
                     GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_Blocked"), GuiUtils.RedLabel);
                 GUILayout.EndVertical();

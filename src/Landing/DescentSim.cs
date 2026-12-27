@@ -54,6 +54,9 @@ namespace MechJebTweaks.Landing
             /// <summary>Planned braking (<see cref="SetBraking"/>): how long it burned, the speed it took off, the propellant, t.</summary>
             public double BrakeTime, BrakeDeltaV, BrakeFuel;
 
+            /// <summary>The least speed of the fall, m/s: near BrakeMinSpeed when the braking stopped the vessel above the ground.</summary>
+            public double MinSpeed = double.MaxValue;
+
             /// <summary>The planned deorbit burn (<see cref="SetDeorbit"/>), impulsive, m/s.</summary>
             public double DeorbitDeltaV;
 
@@ -81,6 +84,10 @@ namespace MechJebTweaks.Landing
         private readonly double _terrainCheckAltitude;
 
         private double _brakeTop = double.NaN, _brakeBottom, _brakeThrust, _brakeFlow;
+        /// <summary>The final burn below the band (<see cref="SetFinal"/>), down to the ground.</summary>
+        private double _finalThrust, _finalFlow;
+        /// <summary>Of the step: the band's burn or the final's.</summary>
+        private double _stepThrust, _stepFlow;
         /// <summary>Propellant burned so far in the run, t.</summary>
         private double _burned;
         /// <summary>The planned braking burns over the current step.</summary>
@@ -117,6 +124,13 @@ namespace MechJebTweaks.Landing
             _brakeBottom = bottom;
             _brakeThrust = thrust;
             _brakeFlow = massFlow;
+        }
+
+        /// <summary>After <see cref="SetBraking"/>: below its bottom brake on with this thrust (kN) and flow (t/s) down to the ground, as the autopilot's final would.</summary>
+        public void SetFinal(double thrust, double massFlow)
+        {
+            _finalThrust = thrust;
+            _finalFlow = massFlow;
         }
 
         /// <summary>
@@ -167,9 +181,11 @@ namespace MechJebTweaks.Landing
                 double altitude = r.magnitude - _radius;
                 // The burn is on or off for a whole step, and a step ends where the burn starts or stops: switched
                 // inside the RK4 substeps it made the prediction wobble by a km or two from second to second.
-                _brakingNow = BrakeWanted(altitude, v.magnitude);
+                double speed = v.magnitude;
+                result.MinSpeed = Math.Min(result.MinSpeed, speed);
+                _brakingNow = BrakeWanted(altitude, speed);
                 Vector3d a = Accel(r, v, t, out double q, out double mach, out double aero);
-                double brake = _brakingNow ? _brakeThrust / Mass : 0;
+                double brake = _brakingNow ? _stepThrust / Mass : 0;
                 double dt = ToBrakeBoundary(altitude, Vector3d.Dot(v, r) / r.magnitude, StepSize(r, v, altitude, aero + brake));
                 if (deorbitPending && t + dt > _deorbitTime)
                     dt = Math.Max(1e-6, _deorbitTime - t);
@@ -187,7 +203,7 @@ namespace MechJebTweaks.Landing
                 {
                     result.BrakeTime += dt;
                     result.BrakeDeltaV += brake * dt;
-                    _burned += _brakeFlow * dt;
+                    _burned += _stepFlow * dt;
                 }
 
                 double newAltitude = r.magnitude - _radius;
@@ -296,16 +312,22 @@ namespace MechJebTweaks.Landing
         private double Mass => Math.Max(_mass - _burned, 0.5 * _mass);
 
         /// <summary>Whether the planned braking burns over the step starting here (within a metre of a boundary counts as past it).</summary>
-        private bool BrakeWanted(double altitude, double speed) =>
-            !double.IsNaN(_brakeTop) && _brakeThrust > 0 && speed >= BrakeMinSpeed
-            && altitude <= _brakeTop + BrakeBoundaryTolerance && altitude > _brakeBottom + BrakeBoundaryTolerance;
+        private bool BrakeWanted(double altitude, double speed)
+        {
+            if (double.IsNaN(_brakeTop) || speed < BrakeMinSpeed || altitude > _brakeTop + BrakeBoundaryTolerance)
+                return false;
+            bool band = altitude > _brakeBottom + BrakeBoundaryTolerance;
+            _stepThrust = band ? _brakeThrust : _finalThrust;
+            _stepFlow = band ? _brakeFlow : _finalFlow;
+            return _stepThrust > 0;
+        }
 
         private const double BrakeBoundaryTolerance = 1;
 
         /// <summary>A falling step shortened to end on the next braking boundary below.</summary>
         private double ToBrakeBoundary(double altitude, double vertical, double dt)
         {
-            if (double.IsNaN(_brakeTop) || _brakeThrust <= 0 || vertical >= -1e-3)
+            if (double.IsNaN(_brakeTop) || _brakeThrust <= 0 && _finalThrust <= 0 || vertical >= -1e-3)
                 return dt;
             foreach (double boundary in new[] { _brakeTop, _brakeBottom })
             {
@@ -363,7 +385,7 @@ namespace MechJebTweaks.Landing
             if (speed < 1e-6)
                 return a;
             if (_brakingNow)
-                a -= _brakeThrust / Mass / speed * v;
+                a -= _stepThrust / Mass / speed * v;
             if (altitude >= _atmosphereDepth)
                 return a;
 

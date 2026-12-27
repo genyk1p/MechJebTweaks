@@ -33,6 +33,32 @@ namespace MechJebTweaks.Landing
     {
         public static readonly Dictionary<string, LandingEngineChoice> Choices = new Dictionary<string, LandingEngineChoice>();
 
+        /// <summary>
+        /// The parts of the groups chosen, by the key the group had when the autopilot started: the key has the number of engines in it, and after one of four has blown up the
+        /// other three are a group of another key, chosen for nothing.
+        /// </summary>
+        private static readonly Dictionary<Part, string> Held = new Dictionary<Part, string>();
+
+        /// <summary>The autopilot starts: the choices hold for the parts they are of now.</summary>
+        public static void Hold(Vessel vessel)
+        {
+            Held.Clear();
+            foreach (EngineGroup group in EngineGroups.Of(vessel))
+                if (Choices.ContainsKey(group.Key))
+                    foreach (Part part in group.Parts)
+                        Held[part] = group.Key;
+        }
+
+        public static void LetGo() => Held.Clear();
+
+        private static LandingEngineChoice ChoiceOf(EngineGroup group)
+        {
+            foreach (Part part in group.Parts)
+                if (Held.TryGetValue(part, out string key))
+                    return Choices.TryGetValue(key, out LandingEngineChoice held) ? held : null;
+            return Choices.TryGetValue(group.Key, out LandingEngineChoice c) ? c : null;
+        }
+
         /// <summary>The player chose engines (kept with the deorbit settings, read on first use).</summary>
         public static bool Chosen
         {
@@ -107,7 +133,7 @@ namespace MechJebTweaks.Landing
                 else
                     foreach (string mode in new[] { c.Vacuum ? c.VacuumMode : null, c.Atmosphere ? c.AtmosphereMode : null })
                         if (mode != null && !group.Modes.Contains(mode))
-                            problems.Add(Localizer.Format("#LOC_MJTweaks_EG_NoMode", group.Label, EngineGroups.ModeLabel(mode)));
+                            problems.Add(Localizer.Format("#LOC_MJTweaks_EG_NoMode", group.Label, group.ModeLabel(mode)));
             }
             if (!Choices.Values.Any(c => c.Vacuum))
                 problems.Add(Localizer.Format("#LOC_MJTweaks_LE_NoVacuum"));
@@ -119,7 +145,7 @@ namespace MechJebTweaks.Landing
         {
             var list = new List<KeyValuePair<EngineGroup, LandingEngineChoice>>();
             foreach (EngineGroup group in EngineGroups.Of(vessel))
-                if (Choices.TryGetValue(group.Key, out LandingEngineChoice c) && (atmosphere ? c.Atmosphere : c.Vacuum))
+                if (ChoiceOf(group) is LandingEngineChoice c && (atmosphere ? c.Atmosphere : c.Vacuum))
                     list.Add(new KeyValuePair<EngineGroup, LandingEngineChoice>(group, c));
             return list;
         }
@@ -156,7 +182,7 @@ namespace MechJebTweaks.Landing
         {
             foreach (EngineGroup group in EngineGroups.Of(vessel))
             {
-                Choices.TryGetValue(group.Key, out LandingEngineChoice c);
+                LandingEngineChoice c = ChoiceOf(group);
                 bool on = c != null && c.Vacuum;
                 if (on && c.VacuumMode != null && c.VacuumMode != EngineGroups.CurrentMode(group))
                     EngineGroups.SwitchMode(group, c.VacuumMode, "landing vacuum part");
@@ -243,7 +269,7 @@ namespace MechJebTweaks.Landing
             if (on && group.Modes.Count > 0)
             {
                 bool fits = mode == null || group.Modes.Contains(mode);
-                if (GUILayout.Button(EngineGroups.ModeLabel(mode), fits ? GUI.skin.button : GuiUtils.RedLabel))
+                if (GUILayout.Button(group.ModeLabel(mode), fits ? GUI.skin.button : GuiUtils.RedLabel))
                 {
                     int at = mode == null ? -1 : group.Modes.IndexOf(mode);
                     mode = at + 1 < group.Modes.Count ? group.Modes[at + 1] : null;

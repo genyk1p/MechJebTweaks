@@ -66,6 +66,10 @@ namespace MechJebTweaks.Docking
         private bool _rcsUsedThisCorrection;
         private bool _finalCheckDone;
         private bool _inFinalCheck;
+        /// <summary>Since when one of the two vessels does not look at the other; one count for the whole near approach: begun anew at every checkpoint it never ran out.</summary>
+        private double _notAimedSinceUT = double.NaN;
+        /// <summary>Degrees the player has yet to roll the vessel by; for the line of the state.</summary>
+        internal double RollLeft { get; private set; }
         private Vector3d _lastRelativePosition;
         private double _lastClosingSpeed;
         private Vessel _vessel;
@@ -85,6 +89,7 @@ namespace MechJebTweaks.Docking
         private bool _rcsOwned;
 
         private const double ConvergedHold = 1.0;
+        private const double RestTolerance = 0.01;
         private const double FarSolveInterval = 0.5;
 
         public DockingAutopilot(MechJebCore core) : base(core)
@@ -130,6 +135,8 @@ namespace MechJebTweaks.Docking
             DockingPair pair = DockingPair.Measure(Vessel);
             _checkpoints.Clear();
             _finalCheckDone = false;
+            _notAimedSinceUT = double.NaN;
+            RollLeft = 0;
             foreach (double cp in new[] { 100.0, 50.0, 20.0 })
             {
                 // A checkpoint needs some room ahead of us to make sense.
@@ -183,7 +190,8 @@ namespace MechJebTweaks.Docking
 
         public override void OnFixedUpdate()
         {
-            if (Vessel != _vessel)
+            // MechJeb of a vessel left goes on in the background, and would hold SAS and the warp of the one the player flies now
+            if (Vessel != _vessel || !Vessel.isActiveVessel)
             {
                 Stop("#LOC_MJTweaks_DK_AP_VesselChanged");
                 return;
@@ -226,9 +234,16 @@ namespace MechJebTweaks.Docking
             // KSP drops SAS target hold on vessel switches and on leaving warp: keep it on our vessel,
             // and give it to the other one as soon as it unfreezes on approach.
             if (!Vessel.packed)
+            {
+                DockingTelemetry.FreeAttitude(Vessel);
                 DockingTelemetry.EngageTargetHold(Vessel, "autopilot");
+            }
             if (pair.Simulated)
+            {
+                DockingTelemetry.FreeAttitude(pair.OtherVessel);
                 DockingTelemetry.EngageTargetHold(pair.OtherVessel, "autopilot");
+            }
+            RollLeft = pair.RollLeft;
 
             switch (State)
             {
@@ -575,13 +590,19 @@ namespace MechJebTweaks.Docking
             // Velocities from the orbits, like MechJeb: a port on a turning vessel sweeps sideways,
             // its vessel's orbit does not — that sweep is not something to chase with RCS.
             Vector3d relative = RelativeVelocity();
-            Vector3d desired = direction * LegSpeed;
+            // The other vessel sweeps round until it looks at us: close to it, wait for that at rest. The same for a port that docks only at some angles: the player rolls the vessel.
+            bool turning = pair.Simulated && pair.Other.PointingError > Settings.DockingRoughAngle && (brakingToTouch || pair.Active.Distance <= 105);
+            bool rolling = !turning && NextCheckpoint <= 0 && !_inFinalCheck && pair.RollLeft > 0;
+            Status = turning ? "#LOC_MJTweaks_DK_AP_Turning" : rolling ? "#LOC_MJTweaks_DK_Roll" : "#LOC_MJTweaks_DK_AP_Correcting";
+            Vector3d desired = turning || rolling ? Vector3d.zero : direction * LegSpeed;
 
             Vector3d error = relative - desired;
             double closingError = Math.Abs(Vector3d.Dot(error, direction));
             double lateralError = (error - Vector3d.Dot(error, direction) * direction).magnitude;
 
-            double closingTolerance = Math.Max(Settings.DockingClosingTolerance, Settings.DockingClosingToleranceShare * LegSpeed);
+            // At rest to wait is at rest: 5 cm/s carried the vessel over the last 20 m in seven minutes.
+            double closingTolerance = turning || rolling ? RestTolerance
+                : Math.Max(Settings.DockingClosingTolerance, Settings.DockingClosingToleranceShare * LegSpeed);
             // On the last leg (after 20 m, RCS off for the rest of the way) sideways drift turns directly
             // into a miss at the port, so it gets a tighter tolerance.
             // The check at FinalCheckDistance is the last chance before contact: tightest of all.
@@ -617,16 +638,29 @@ namespace MechJebTweaks.Docking
 
             LogAxes(now, error, command, relative);
 
-            if (_rcsCommand.HasValue)
+            // at rest for the other vessel or the roll is not the speed of the leg
+            if (_rcsCommand.HasValue || turning || rolling || !withinRestart)
                 _convergedSinceUT = double.NaN;
             else if (double.IsNaN(_convergedSinceUT))
                 _convergedSinceUT = now;
+            if (turning || rolling)
+            {
+                _phaseStartUT = now;
+                _rcsUsedThisCorrection = false;   // from rest to the speed of the leg the plain tolerance counts
+            }
 
             bool aimed = pair.Active.PointingError <= Settings.DockingAlignedAngle
                          && (!pair.Simulated || pair.Other.PointingError <= Settings.DockingAlignedAngle);
 
+            if (aimed)
+                _notAimedSinceUT = double.NaN;
+            else if (double.IsNaN(_notAimedSinceUT))
+                _notAimedSinceUT = now;
+
             bool converged = !double.IsNaN(_convergedSinceUT) && now - _convergedSinceUT >= ConvergedHold;
             bool correctionTimedOut = now - _phaseStartUT > Settings.DockingCorrectionTimeout;
+            if (rolling)
+                return;
 
             if ((converged || correctionTimedOut) && aimed)
             {
@@ -640,7 +674,7 @@ namespace MechJebTweaks.Docking
                 return;
             }
 
-            if (now - _phaseStartUT > Settings.DockingAlignTimeout)
+            if (now - _notAimedSinceUT > Settings.DockingAlignTimeout)
                 Stop("#LOC_MJTweaks_DK_AP_AimTimeout");
         }
 

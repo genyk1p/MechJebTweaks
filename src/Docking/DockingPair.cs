@@ -35,6 +35,11 @@ namespace MechJebTweaks.Docking
 
         public double TotalMass;
 
+        /// <summary>Why the two ports cannot take each other (a key of the localization), or null.</summary>
+        public string PortProblem;
+        /// <summary>Degrees to roll our vessel by for ports that dock only at some angles; 0 — none.</summary>
+        public double RollLeft;
+
         /// <summary>Translation capability of the active vessel's RCS and the speeds that follow from it.</summary>
         public RcsCapability Rcs;
 
@@ -57,6 +62,9 @@ namespace MechJebTweaks.Docking
                     pair.UnpackRange = other.vesselRanges.GetSituationRanges(other.situation).unpack;
                     pair.Other = VesselDockingState.Measure(other, other.targetObject);
                     pair.TotalMass += other.totalMass;
+                    ModuleDockingNode ours = PortFit.Of(active), theirs = target as ModuleDockingNode ?? PortFit.Of(other);
+                    pair.PortProblem = PortFit.Problem(ours, theirs);
+                    pair.RollLeft = pair.PortProblem == null ? PortFit.RollLeft(ours, theirs) : 0;
                 }
             }
 
@@ -110,6 +118,10 @@ namespace MechJebTweaks.Docking
         public bool RotationOk => Active.TurnTime90 <= Settings.DockingMaxTurnTime90 && Other.TurnTime90 <= Settings.DockingMaxTurnTime90;
         public bool RcsOk => RcsBlocks > 0 && RcsPropellantAmount > 0.01;
 
-        public bool AllConditionsOk => TargetsOk && Loaded && TargetHoldOk && RotationOk && RcsOk;
+        /// <summary>With no push back the approach speed is 0, and the autopilot «flew» for ever. Blocks that only turn the vessel, or with fore and aft switched off.</summary>
+        public bool RcsPushes => !RcsOk || Rcs.Forward > MinPush && Rcs.Back > MinPush;
+        private const double MinPush = 0.001;
+
+        public bool AllConditionsOk => TargetsOk && Loaded && TargetHoldOk && RotationOk && RcsOk && RcsPushes && PortProblem == null;
     }
 }

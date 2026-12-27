@@ -11,11 +11,14 @@ namespace MechJebTweaks.Landing
     /// </summary>
     internal static class PlaneChoiceView
     {
-        private const float RefreshSeconds = 120;
+        private const float RefreshSeconds = 120, WarpRefreshSeconds = 5;
+        /// <summary>A count is old after this share of the orbit's period.</summary>
+        private const double OldShare = 0.1;
 
         private static PlanePlanner.Choice _choice;
         private static Vessel _vessel;
         private static double _lat = double.NaN, _lon = double.NaN;
+        private static Vessel _beside;
         private static float _computedAt;
         private static double _computedUT;
         private static string _selectedKey;
@@ -34,13 +37,16 @@ namespace MechJebTweaks.Landing
         /// <summary>When the picked low turn's landing must come at the latest (UT), for the autopilot.</summary>
         public static double SelectedUntil(PlanePlanner.Option option) => _computedUT + option.Window;
 
-        private static string Key(PlanePlanner.Option o) => o.Turn.High ? "high" : "low:" + Math.Round(o.Window);
+        /// <summary>The autopilot has found that the count of now is not true any more: the next look counts anew.</summary>
+        public static void Outdated() => _computedAt = float.NegativeInfinity;
+
+        private static string Key(PlanePlanner.Option o) => o.Turn.High ? "high" : "low:" + o.Wait;
 
         public static PlanePlanner.Choice Current(Vessel vessel, bool force = false)
         {
-            // the plane is chosen from space only: on the ground or in the air the "orbit" is meaningless
+            // the plane is chosen from space only: on the ground or in the air the "orbit" is meaningless, and a vessel falling into the air turns it no more
             CelestialBody body = vessel.mainBody;
-            if (vessel.LandedOrSplashed || body.atmosphere && vessel.altitude < body.atmosphereDepth)
+            if (vessel.LandedOrSplashed || body.atmosphere && (vessel.altitude < body.atmosphereDepth || vessel.orbit.PeA < body.atmosphereDepth))
             {
                 _choice = null;
                 return null;
@@ -49,19 +55,25 @@ namespace MechJebTweaks.Landing
             LandingPrediction.ReadTarget(vessel, snap);
             if (!snap.HasTarget)
                 return null;
-            if (force || _choice == null || _vessel != vessel || snap.TargetLatitude != _lat || snap.TargetLongitude != _lon
-                || Time.realtimeSinceStartup - _computedAt > RefreshSeconds)
+            // Beside a landed vessel the point moves round it with the way the lander comes: still the same target.
+            bool other = _vessel != vessel || (snap.Beside != null || _beside != null ? snap.Beside != _beside
+                : snap.TargetLatitude != _lat || snap.TargetLongitude != _lon);
+            // on time warp the target turns away with the body in seconds of real time
+            float age = Time.realtimeSinceStartup - _computedAt;
+            bool old = age > RefreshSeconds || age > WarpRefreshSeconds && Planetarium.GetUniversalTime() - _computedUT > OldShare * vessel.orbit.period;
+            if (force || _choice == null || other || old)
             {
-                if (_vessel != vessel || snap.TargetLatitude != _lat || snap.TargetLongitude != _lon)
+                if (other)
                     _selectedKey = null;
                 _vessel = vessel;
                 _lat = snap.TargetLatitude;
                 _lon = snap.TargetLongitude;
+                _beside = snap.Beside;
                 _computedAt = Time.realtimeSinceStartup;
                 _computedUT = Planetarium.GetUniversalTime();
                 try
                 {
-                    _choice = PlanePlanner.Options(vessel, LandingAutopilot.DefaultDeorbitWait(vessel.orbit), LandingAutopilot.CrossLimit);
+                    _choice = PlanePlanner.Options(vessel, LandingAutopilot.CrossLimit);
                     Log.Info($"landing plane: {Describe(_choice)}");
                 }
                 catch (Exception e)

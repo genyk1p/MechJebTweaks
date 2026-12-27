@@ -52,6 +52,8 @@ namespace MechJebTweaks.Landing
                         name = site.Shown;
                 }
                 GuiUtils.SimpleLabel(Localizer.Format("#LOC_MJTweaks_LD_Target"), name);
+                if (snap.BesideMetres > 0)
+                    GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LT_Beside", snap.BesideMetres.ToString("F0"), snap.TargetName), wrap);
                 double altitude = body.TerrainAltitude(snap.TargetLatitude, snap.TargetLongitude, true);
                 string where = $"{Format(snap.TargetLatitude)}°, {Format(snap.TargetLongitude)}°";
                 if (body.ocean && altitude < 0)
@@ -102,7 +104,7 @@ namespace MechJebTweaks.Landing
             if (point)
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LT_Nudge", NudgeMetres.ToString("F0")), GUILayout.ExpandWidth(true));
+                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LT_Nudge", NudgeOf(body, snap.TargetAltitude).ToString("F0")), GUILayout.ExpandWidth(true));
                 if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LT_North"), GUILayout.ExpandWidth(false)))
                     Nudge(core, body, snap, NudgeMetres, 0, "north");
                 if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LT_South"), GUILayout.ExpandWidth(false)))
@@ -192,14 +194,25 @@ namespace MechJebTweaks.Landing
             Log.Info($"landing target: {how}: {lat:F5}°, {lon:F5}° on {body.bodyName}");
         }
 
+        /// <summary>MechJeb keeps the target in whole seconds of arc: a move is of whole ones, one at the least.</summary>
+        private static double Seconds(double degrees) =>
+            degrees == 0 ? 0 : Math.Sign(degrees) * Math.Max(1, Math.Round(Math.Abs(degrees) * 3600)) / 3600;
+
+        /// <summary>What a press moves the point by to the north, m: about 10, in whole seconds of arc of this body.</summary>
+        private static double NudgeOf(CelestialBody body, double altitude)
+        {
+            double radius = body.Radius + Math.Max(0, altitude);
+            return Seconds(NudgeMetres / radius * Mathf.Rad2Deg) * Mathf.Deg2Rad * radius;
+        }
+
         /// <summary>Moves the point by metres north and east on the ground.</summary>
         private static void Nudge(MechJebCore core, CelestialBody body, LandingPrediction.Snapshot snap, double north, double east, string how)
         {
             double radius = body.Radius + Math.Max(0, snap.TargetAltitude);
-            double lat = snap.TargetLatitude + north / radius * Mathf.Rad2Deg;
+            double lat = snap.TargetLatitude + Seconds(north / radius * Mathf.Rad2Deg);
             double cos = Math.Max(0.01, Math.Cos(snap.TargetLatitude * Mathf.Deg2Rad));
-            double lon = snap.TargetLongitude + east / (radius * cos) * Mathf.Rad2Deg;
-            Set(core, body, Math.Max(-90, Math.Min(90, lat)), lon, $"{NudgeMetres:F0} m {how}");
+            double lon = snap.TargetLongitude + Seconds(east / (radius * cos) * Mathf.Rad2Deg);
+            Set(core, body, Math.Max(-90, Math.Min(90, lat)), lon, $"{NudgeOf(body, snap.TargetAltitude):F0} m {how}");
         }
 
         /// <summary>
@@ -228,7 +241,7 @@ namespace MechJebTweaks.Landing
 
         private static double Normalize(double lon) => ((lon + 180) % 360 + 360) % 360 - 180;
 
-        private static bool Same(double a, double b) => Math.Abs(Normalize(a - b)) < 1e-6;
+        private static bool Same(double a, double b) => Math.Abs(Normalize(a - b)) < 1.5e-4;   // half a second of arc, MechJeb's rounding
 
         private static string Format(double degrees) => degrees.ToString("0.#####", CultureInfo.InvariantCulture);
     }

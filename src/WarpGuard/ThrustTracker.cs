@@ -187,6 +187,9 @@ namespace MechJebTweaks.WarpGuard
         {
             if (!engine.EngineIgnited)
                 return 0;
+            // a burnt-out solid motor left on the vessel stays ignited at full throttle, and the game asks for its whole flow every tick: only what it really gives counts
+            if (engine.flameout)
+                return engine.finalThrust;
 
             double fromMassFlow = engine.requestedMassFlow * PhysicsGlobals.GravitationalAcceleration * engine.realIsp;
             return Math.Max(engine.finalThrust, fromMassFlow);

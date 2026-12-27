@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -39,6 +40,9 @@ namespace MechJebTweaks.Landing
             public bool? LastJet;
             public float PassportThrust;
             public double LearnedVacuumThrust;
+            /// <summary>The propellants the engine had at the last look: the thrust of a nozzle on another one is another (Hydrolox 3.2 times hydrogen).</summary>
+            public string FirstPropellant, LastPropellant;
+            public int Propellants;
             public bool CapLogged;
         }
 
@@ -101,6 +105,7 @@ namespace MechJebTweaks.Landing
                 if (!(estimate > 0))
                     return;
                 double threshold = PressureThreshold(memory);
+                ForgetOldPropellant(e, memory);
 
                 if (e.isOperational && !e.flameout && e.finalThrust > 0 && e.currentThrottle >= Settings.ThrustCapLearnThrottle
                     && e.vessel != null && !e.vessel.packed)
@@ -200,6 +205,27 @@ namespace MechJebTweaks.Landing
             object value = memory.Threshold.GetValue(memory.Controller);
             double threshold = value is double d ? d : value is float f ? f : 0;
             return threshold > 0 && !double.IsInfinity(threshold) ? threshold : 0;
+        }
+
+        /// <summary>Another propellant than the thrust was measured on: the measurement goes, the passport holds until the next full throttle.</summary>
+        private static void ForgetOldPropellant(ModuleEngines e, Memory memory)
+        {
+            List<Propellant> now = e.propellants;
+            if (now == null || now.Count == 0)
+                return;
+            string first = now[0].name, last = now[now.Count - 1].name;
+            if (memory.Propellants == now.Count && memory.FirstPropellant == first && memory.LastPropellant == last)
+                return;
+            bool changed = memory.Propellants > 0;
+            memory.Propellants = now.Count;
+            memory.FirstPropellant = first;
+            memory.LastPropellant = last;
+            if (!changed || !(memory.LearnedVacuumThrust > 0))
+                return;
+            Log.Info($"thrust cap: {e.part.partInfo?.title} on {e.vessel?.vesselName}: propellant changed to {first}{(now.Count > 1 ? " + " + last : "")}, " +
+                     $"the {memory.LearnedVacuumThrust:F1} kN measured before are forgotten");
+            memory.LearnedVacuumThrust = 0;
+            memory.CapLogged = false;
         }
 
         private static void Learn(ModuleEngines e, Memory memory, double vacuumThrust)

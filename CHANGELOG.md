@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.2.3 — 2026-12-27
+
+The landing autopilot was tuned on one vessel at Kerbin. Its braking works now by the body and the thrust it has:
+
+- Thin air (Duna): the vessel no longer goes over to the slow descent with 40–90 m/s sideways still on. It goes over when it is slow sideways, leans more where the air hardly
+  presses (up to 35°), and keeps some thrust to steer with.
+- A vessel that cannot brake at 12 m/s² brakes for the target too. It used not to brake for it at all.
+- Thick air (Kerbin): on a low thrust the vessel no longer leans towards the target all the way down: the air pushed it the other way, from 25 m off the target to 130. A target out of reach near the ground is
+  given up, the touchdown is without a slide.
+- A heavy vessel of a low thrust, which the final alone could not stop above the ground, brakes harder during the entry, and the deorbit is planned for that.
+- An engine that did not light for a burn (its ignitions are spent): the autopilot stops and says so. It used to wait at the maneuver node for ever.
+- A vessel no throttle can stop above the ground: the window says so before the start, and the entry does not burn its propellant for nothing.
+- The entry aims no further beyond the target than the final can take off: vessels that did not have to brake against heating came down 1.4–11 km long.
+- Kerbalism counts every lighting of an engine: once lit on the way down, the engines stay on the idle throttle (0.2 %) to the ground instead of going out. A lander over its target at 11 km found its engine dead
+  when it needed it again.
+- The hover ran out of time far from the target: the vessel stops and goes straight down there. It used to go on leaning towards the target, down to a touchdown at up to 20 m/s sideways.
+- A landed vessel as the target: the autopilot lands beside it, short of it by half of both vessels' sizes and 50 m; the window says how far. It used to land on it. A vessel in orbit
+  is no landing target any more (the window counted the plane turns every frame for it).
+- An orbit below the entry orbit is raised to it. The autopilot used to stop with «the burn was not executed».
+- Started on the way down, the autopilot no longer asks for a plane turn it cannot make: it says how far to the side of the target the vessel comes down, and does not start
+  over 10 km.
+- From a higher orbit the plane turns are counted with the time the vessel needs to come down to the entry orbit: the picked one is there when it arrives, at the price shown. If
+  a turn costs over 20 % more than promised, the autopilot stops and asks.
+- A target right under the track no longer needs a «turn of 0 m/s» to be picked when the pass is near. The search for turns covers 80 orbits at most: at bodies with days of weeks
+  the open window froze the game for a second every two minutes.
+- MechJeb's thrust limiters (acceleration, dynamic pressure, overheating…) are not switched off for a landing any more, they just do not count while the autopilot brakes. A quickload
+  in the middle of a landing left them off for every vessel.
+- An engine of the atmosphere part broke or blew up: the vacuum part comes back on, and the window says so. The autopilot went on as if the dead engine pushed, with the vacuum part shut down, to the
+  ground. The engines picked in the window stay picked when one of their group is gone.
+- Auto rendezvous no longer starts for a moon or a planet: it led the vessel into its centre. The manual buttons are not shown for one either.
+- An engine that is not staged or does not light: auto rendezvous says so and stops, as the landing does. Both used to wait at the node for ever; both see now whether the burn gives anything, whatever holds the
+  engine.
+- MechJeb's «RCS Burn» left on no longer makes the autopilots burn everything on RCS, and «Auto-warp» is not changed any more: a quickload in the middle left it on for every vessel. RCS switched off for an
+  entry comes back after a load.
+- A start that is refused says why. The window went on showing the result of the last run. The nodes you planned stay until there is a new plan.
+- «Stop» stops the time warp the autopilot started.
+- A landing profile is saved for its body: one of the same name for another body no longer overwrites it. Old files are read as before.
+- «The engines cannot hold the vessel» is told in red and on the screen; the window used to say that the entry was over.
+- No maneuver nodes (a Tracking Station of the first level): the autopilot says so instead of failing.
+- The landing keeps the point it was started for: another target chosen on the way used to leave it without a final. The window says when the target is another one now. A point set by hand comes back after a
+  switch to a vessel nearby or a spacewalk, and a burn waited for goes on.
+- Thrust is counted with the air at the ground: a «Poodle» at Kerbin gives a quarter there. The vessel check says how much the air takes.
+- A comma in the fields of our windows is a point: «88,5» was read as 885.
+- Marks of contracts on your own vessels are no landing sites. The points of the target move by whole seconds of arc, as MechJeb keeps them: at small bodies «Move by 10 m» did nothing.
+- The count of plane turns gets old by the game's time too, and is made anew when the autopilot finds it wrong.
+- The window no longer takes a third of the frames of a big vessel. The thrust of a thermal nozzle is measured anew after a change of propellant. A profile name with «//» or braces is kept.
+- Auto rendezvous, the braking: MechJeb's limits of throttle and acceleration do not count in it (at 50 % the vessel passed its station at 81 m/s); engines that answer slowly (Halberd, LR87) are planned
+  for, and «done» comes when their thrust is gone.
+- Auto rendezvous, the distance: at least half of both vessels' sizes and 50 m; the window tells the number.
+- Auto rendezvous, the route: refused while a moon, the border of the sphere of influence or a periapsis in the atmosphere comes before the first burn. «Stop» is always there.
+- Auto rendezvous, the transfer: the braking is counted by the full model before it, so a weak vessel stays on its own orbit. A burn without an end in the model is no plan any more.
+- Auto rendezvous, RCS: a correction leaves out the axes RCS does not push along and never lasts into the braking; half of the propellant aboard at the start is kept for the docking, whatever the number of burns.
+- Auto rendezvous at small moons (Gilly): transfers of 1–2 m/s are flown. Reasons and units are in the language of the game.
+- A burnt-out solid motor left on the vessel no longer keeps MechJeb from time warp for ever.
+- An event that stops time (the stock alarm clock, an autopause of Homestead) stops it for MechJeb and our autopilots too: they wait until you speed time up yourself. The warp used to come back in two seconds.
+- Docking and auto rendezvous stop when you switch to another vessel, as promised. Close to the target it waits at rest until the target has turned, and one count of 180 s covers the whole approach. Smart A.S.S. of either vessel
+  is switched off for the docking.
+- Docking says when a port is closed, taken or of another size, and when RCS cannot push forward or back. Ports that dock only at some angles (APAS 75-A, MOS-DM): the window tells how far to roll the vessel, and
+  the autopilot waits for it before the last leg.
+- «Keep target hold on both vessels» is for those two vessels and that flight: it turned any vessel with a target, also a rocket on the pad.
+- Ascent ranges: a vessel lost in its ascent no longer leaves the settings of a range to every vessel. What you change in MechJeb's windows during the ascent stays after it.
+- Ascent ranges: the autopilot starts again after a lower stage with engine settings is gone, and a refused start leaves the throttle alone.
+- Ascent ranges are removed only by an edit in the path editor; a vessel that turns later passes over them. A range is put in again after a switch of vessels.
+- Engine modes have the names of the part menu. «Off» is not offered for solid fuel; the window says when an engine does not light again.
+
 ## 0.2.2 — 2026-12-22
 
 - Other tech trees: the docking, the rendezvous with offset and the landing windows waited for a node of the stock tree by its name. A

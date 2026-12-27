@@ -83,15 +83,15 @@ namespace MechJebTweaks.Ascent
             GUILayout.BeginVertical(GUI.skin.box);
             s.PreventEngineOverheats = GUILayout.Toggle(s.PreventEngineOverheats, l.MechJebAscentCheckbox12);
             s.PartOverheatGuard = GUILayout.Toggle(s.PartOverheatGuard, Localizer.Format("#LOC_MJTweaks_OG_Toggle"));
-            GuiUtils.ToggledTextBox(ref s.LimitQ, l.MechJebAscentCheckbox11, s.MaxQ, "pa", null, 80f);
-            GuiUtils.ToggledTextBox(ref s.LimitAcceleration, l.MechJebAscentCheckbox16, s.MaxAcceleration, "m/s²", null, 30f);
-            GuiUtils.ToggledTextBox(ref s.LimitThrottle, l.MechJebAscentCheckbox17, s.MaxThrottle, "%", null, 30f);
-            GuiUtils.ToggledTextBox(ref s.MinThrottleOn, l.MechJebAscentCheckbox18, s.MinThrottle, "%", null, 30f);
+            GuiUtils.ToggledTextBox(ref s.LimitQ, l.MechJebAscentCheckbox11, s.MaxQ.Typed(), "pa", null, 80f);
+            GuiUtils.ToggledTextBox(ref s.LimitAcceleration, l.MechJebAscentCheckbox16, s.MaxAcceleration.Typed(), "m/s²", null, 30f);
+            GuiUtils.ToggledTextBox(ref s.LimitThrottle, l.MechJebAscentCheckbox17, s.MaxThrottle.Typed(), "%", null, 30f);
+            GuiUtils.ToggledTextBox(ref s.MinThrottleOn, l.MechJebAscentCheckbox18, s.MinThrottle.Typed(), "%", null, 30f);
             GUILayout.BeginHorizontal();
             s.Electric = GUILayout.Toggle(s.Electric, l.MechJebAscentCheckbox20, GUILayout.Width(110f));
-            GuiUtils.SimpleTextField(s.ElectricLo, 30f);
+            GuiUtils.SimpleTextField(s.ElectricLo.Typed(), 30f);
             GUILayout.Label("% Hi", GUILayout.ExpandWidth(false));
-            GuiUtils.SimpleTextField(s.ElectricHi, 30f);
+            GuiUtils.SimpleTextField(s.ElectricHi.Typed(), 30f);
             GUILayout.Label("%", GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
 
@@ -102,34 +102,34 @@ namespace MechJebTweaks.Ascent
                 GUILayout.Space(15f);
                 if (vertical)
                 {
-                    GuiUtils.SimpleTextBox(l.MechJebAscentLabel22 + ": ", s.VerticalRoll, "º", 30f);
-                    GuiUtils.SimpleTextBox("Alt: ", s.RollAltitude, "m", 30f);
+                    GuiUtils.SimpleTextBox(l.MechJebAscentLabel22 + ": ", s.VerticalRoll.Typed(), "º", 30f);
+                    GuiUtils.SimpleTextBox("Alt: ", s.RollAltitude.Typed(), "m", 30f);
                 }
                 else
-                    GuiUtils.SimpleTextBox(l.MechJebAscentLabel23 + ": ", s.TurnRoll, "º", 30f);
+                    GuiUtils.SimpleTextBox(l.MechJebAscentLabel23 + ": ", s.TurnRoll.Typed(), "º", 30f);
                 GUILayout.EndHorizontal();
             }
 
-            GuiUtils.ToggledTextBox(ref s.LimitAoA, l.MechJebAscentCheckbox3, s.MaxAoA, "º", null, 30f);
+            GuiUtils.ToggledTextBox(ref s.LimitAoA, l.MechJebAscentCheckbox3, s.MaxAoA.Typed(), "º", null, 30f);
             if (s.LimitAoA)
             {
                 GUILayout.BeginHorizontal();
                 GUILayout.Space(25f);
-                GuiUtils.SimpleTextBox(l.MechJebAscentLabel24, s.AoAFadeout, "Pa", 50f);
+                GuiUtils.SimpleTextBox(l.MechJebAscentLabel24, s.AoAFadeout.Typed(), "Pa", 50f);
                 GUILayout.EndHorizontal();
             }
 
             GUILayout.BeginHorizontal();
             s.CorrectiveSteering = GUILayout.Toggle(s.CorrectiveSteering, l.MechJebAscentCheckbox4, GUILayout.ExpandWidth(false));
             if (s.CorrectiveSteering)
-                GuiUtils.SimpleTextBox(l.MechJebAscentLabel25, s.CorrectiveGain, null, 40f, null, false);
+                GuiUtils.SimpleTextBox(l.MechJebAscentLabel25, s.CorrectiveGain.Typed(), null, 40f, null, false);
             GUILayout.EndHorizontal();
 
             s.Autostage = GUILayout.Toggle(s.Autostage, l.MechJebAscentCheckbox5);
             GUILayout.EndVertical();
         }
 
-        private static string[] _runLabels;
+        private static string[] _runLabels, _runLabelsSolid;
 
         /// <summary>Engine groups of the vessel: run state and propellant mode for this range; choices for groups this vessel lacks in red.</summary>
         private static void DrawEngines(RangeSettings s, Vessel vessel)
@@ -139,6 +139,9 @@ namespace MechJebTweaks.Ascent
                 {
                     Localizer.Format("#LOC_MJTweaks_EG_Keep"), Localizer.Format("#LOC_MJTweaks_EG_On"), Localizer.Format("#LOC_MJTweaks_EG_Off")
                 };
+
+            if (_runLabelsSolid == null)
+                _runLabelsSolid = new[] { _runLabels[0], _runLabels[1] };
 
             GUILayout.BeginVertical(GUI.skin.box);
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_Title"));
@@ -155,8 +158,13 @@ namespace MechJebTweaks.Ascent
                 GUILayout.Label(group.Label);
                 GUILayout.BeginHorizontal();
                 GUILayout.Space(10f);
-                var newRun = (EngineRun)GUILayout.Toolbar((int)run, _runLabels);
+                // «off» is the last label: not offered for solid fuel
+                var newRun = (EngineRun)GUILayout.Toolbar(!group.CanStop && run == EngineRun.Off ? (int)EngineRun.Keep : (int)run, group.CanStop ? _runLabels : _runLabelsSolid);
                 GUILayout.EndHorizontal();
+                if (!group.CanStop)
+                    GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_NoStop"));
+                else if (!group.CanRelight && newRun == EngineRun.Off)
+                    GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_NoRelight"), GuiUtils.YellowLabel);
 
                 string newMode = mode;
                 if (group.Modes.Count > 0)
@@ -166,7 +174,7 @@ namespace MechJebTweaks.Ascent
                     GUILayout.Label(Localizer.Format("#LOC_MJTweaks_EG_Mode"), GUILayout.ExpandWidth(false));
                     bool fits = mode == null || group.Modes.Contains(mode);
                     // One button cycles through "keep" and the modes this vessel can use.
-                    if (GUILayout.Button(EngineGroups.ModeLabel(mode), fits ? GUI.skin.button : GuiUtils.RedLabel))
+                    if (GUILayout.Button(group.ModeLabel(mode), fits ? GUI.skin.button : GuiUtils.RedLabel))
                     {
                         int at = mode == null ? -1 : group.Modes.IndexOf(mode);
                         newMode = at + 1 < group.Modes.Count ? group.Modes[at + 1] : null;

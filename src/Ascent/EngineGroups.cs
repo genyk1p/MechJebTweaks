@@ -40,6 +40,17 @@ namespace MechJebTweaks.Ascent
         /// <summary>Modes that can be chosen on this vessel, by their KSPIE / stock name.</summary>
         public readonly List<string> Modes = new List<string>();
 
+        /// <summary>What the game calls a mode in the menu of the part («Booster»), where the name in Modes is an inner one («S1SRB_Abort»).</summary>
+        public readonly Dictionary<string, string> ModeTitles = new Dictionary<string, string>();
+
+        /// <summary>Solid fuel burns to its end: the game does not shut it down.</summary>
+        public bool CanStop = true;
+        /// <summary>Shut down once, some engines do not light again.</summary>
+        public bool CanRelight = true;
+
+        public string ModeLabel(string mode) =>
+            mode != null && ModeTitles.TryGetValue(mode, out string title) ? Localizer.Format(title).LocalizeRemoveGender() : EngineGroups.ModeLabel(mode);
+
         public string Label => $"{Title} ×{Count} ({Localizer.Format("#LOC_MJTweaks_EG_Stage", Stage)})";
     }
 
@@ -104,6 +115,11 @@ namespace MechJebTweaks.Ascent
                         group.Parts.Add(twin);
                 group.Count = group.Parts.Count;
                 FillModes(group, vessel);
+                foreach (ModuleEngines engine in part.FindModulesImplementing<ModuleEngines>())
+                {
+                    group.CanStop &= engine.allowShutdown;
+                    group.CanRelight &= engine.allowRestart;
+                }
                 groups.Add(group);
             }
 
@@ -125,6 +141,10 @@ namespace MechJebTweaks.Ascent
                 group.Kind = EngineGroup.Kinds.MultiMode;
                 group.Modes.Add(multi.primaryEngineID);
                 group.Modes.Add(multi.secondaryEngineID);
+                if (!string.IsNullOrEmpty(multi.primaryEngineModeDisplayName))
+                    group.ModeTitles[multi.primaryEngineID] = multi.primaryEngineModeDisplayName;
+                if (!string.IsNullOrEmpty(multi.secondaryEngineModeDisplayName))
+                    group.ModeTitles[multi.secondaryEngineID] = multi.secondaryEngineModeDisplayName;
                 return;
             }
             PartModule thermal = Thermal(part);
@@ -303,7 +323,7 @@ namespace MechJebTweaks.Ascent
         /// <summary>Starts or stops every engine of the group (who: "range N", "landing vacuum" … for the log).</summary>
         internal static void Run(EngineGroup group, bool on, string who)
         {
-            int changed = 0;
+            int changed = 0, refused = 0;
             foreach (Part part in group.Parts)
                 foreach (ModuleEngines engine in part.FindModulesImplementing<ModuleEngines>())
                 {
@@ -312,15 +332,24 @@ namespace MechJebTweaks.Ascent
                     if (on && !engine.EngineIgnited)
                     {
                         engine.Activate();
-                        changed++;
+                        if (engine.EngineIgnited)
+                            changed++;
+                        else
+                            refused++;
                     }
                     else if (!on && engine.EngineIgnited)
                     {
                         engine.Shutdown();
-                        changed++;
+                        if (!engine.EngineIgnited)
+                            changed++;
+                        else
+                            refused++;
                     }
                 }
-            Log.Info($"engine groups: {who}: {group.Label} " +
+            if (refused > 0)
+                Log.Warning($"engine groups: {who}: {group.Label}: {refused} engine(s) did not {(on ? "light" : "shut down")}");
+            if (changed > 0 || refused == 0)
+                Log.Info($"engine groups: {who}: {group.Label} " +
                      (changed > 0 ? $"{(on ? "started" : "shut down")} ({changed} engine(s))" : $"already {(on ? "running" : "off")}"));
         }
 
@@ -355,16 +384,23 @@ namespace MechJebTweaks.Ascent
 
         // ---------------------------------------------------------------- checking a range set
 
-        /// <summary>What in the ranges does not fit this vessel: missing groups, modes it cannot use.</summary>
+        /// <summary>
+        /// What in the ranges does not fit this vessel: missing groups, modes it cannot use. In flight the ranges passed do nothing any more, and a group that is gone was staged
+        /// or lost an engine: entering its range passes over it. On the ground it is a set of ranges made for another vessel.
+        /// </summary>
         public static List<string> Problems(Vessel vessel)
         {
             var problems = new List<string>();
             if (vessel == null)
                 return problems;
             List<EngineGroup> groups = Of(vessel);
-            for (int i = 0; i < AscentRanges.Ranges.Count; i++)
+            bool ground = RangeRunner.OnGround(vessel);
+            int first = RangeRunner.FirstOf(vessel);
+            for (int i = first; i < AscentRanges.Ranges.Count; i++)
                 foreach (EngineChoice choice in AscentRanges.Ranges[i].Settings.Engines.Values.Where(c => c.DoesSomething))
                 {
+                    if (!ground && !groups.Exists(g => g.Key == choice.Key))
+                        continue;
                     string problem = ProblemOf(choice, groups);
                     if (problem != null)
                         problems.Add(Localizer.Format("#LOC_MJTweaks_EG_ProblemRange", i + 1, problem));
@@ -379,7 +415,7 @@ namespace MechJebTweaks.Ascent
             if (group == null)
                 return Localizer.Format("#LOC_MJTweaks_EG_NoGroup", choice.Title);
             if (choice.Mode != null && !group.Modes.Contains(choice.Mode))
-                return Localizer.Format("#LOC_MJTweaks_EG_NoMode", group.Label, ModeLabel(choice.Mode));
+                return Localizer.Format("#LOC_MJTweaks_EG_NoMode", group.Label, group.ModeLabel(choice.Mode));
             return null;
         }
 
@@ -388,9 +424,13 @@ namespace MechJebTweaks.Ascent
         {
             List<EngineGroup> groups = Of(vessel);
             int reset = 0;
-            foreach (AscentRange range in AscentRanges.Ranges)
+            bool ground = RangeRunner.OnGround(vessel);
+            int first = RangeRunner.FirstOf(vessel);
+            foreach (AscentRange range in AscentRanges.Ranges.Skip(first))
                 foreach (EngineChoice choice in range.Settings.Engines.Values.ToList())
                 {
+                    if (!ground && !groups.Exists(g => g.Key == choice.Key))
+                        continue;   // staged: it keeps its settings for the next launch
                     EngineGroup group = groups.FirstOrDefault(g => g.Key == choice.Key);
                     if (group == null)
                     {

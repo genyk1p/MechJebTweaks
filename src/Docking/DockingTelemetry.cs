@@ -1,4 +1,5 @@
 using System;
+using MuMech;
 using MechJebTweaks.Recorder;
 using UnityEngine;
 
@@ -13,7 +14,23 @@ namespace MechJebTweaks.Docking
     public class DockingTelemetry : MonoBehaviour
     {
         /// <summary>Re-engage SAS target hold on both vessels whenever it drops (window checkbox).</summary>
-        public static bool KeepTargetHold;
+        public static bool KeepTargetHold { get; private set; }
+
+        /// <summary>The two vessels the checkbox was ticked for: it stayed on for any vessel with any target, and turned a rocket on the pad to the Mun.</summary>
+        private static Guid _keepA, _keepB;
+
+        /// <summary>The checkbox of the window: for this vessel and its target vessel.</summary>
+        public static void Keep(bool on, Vessel vessel)
+        {
+            if (on == KeepTargetHold)
+                return;
+            Vessel other = vessel != null ? vessel.targetObject?.GetVessel() : null;
+            KeepTargetHold = on && other != null;
+            _keepA = vessel != null ? vessel.id : Guid.Empty;
+            _keepB = other != null ? other.id : Guid.Empty;
+        }
+
+        private static bool Kept(Vessel vessel) => vessel != null && (vessel.id == _keepA || vessel.id == _keepB);
 
         private const float ReengageInterval = 0.5f;
 
@@ -27,6 +44,7 @@ namespace MechJebTweaks.Docking
         private void OnDisable()
         {
             GameEvents.onPartCouple.Remove(OnPartCouple);
+            KeepTargetHold = false;   // the scene is left
         }
 
         private void Update()
@@ -36,6 +54,13 @@ namespace MechJebTweaks.Docking
                 return;
 
             _nextReengage = Time.unscaledTime + ReengageInterval;
+            // another vessel, or another target than the pair's (none yet: the player has just come over to choose it)
+            if (!Kept(active) || active.targetObject != null && !Kept(active.targetObject.GetVessel()))
+            {
+                Write("target hold keeping switched off: the pair is left");
+                KeepTargetHold = false;
+                return;
+            }
             EngageTargetHold(active, "keep");
             Vessel other = active.targetObject?.GetVessel();
             if (other != null && other != active && other.loaded && !other.packed)
@@ -60,19 +85,32 @@ namespace MechJebTweaks.Docking
                 vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, true);
             bool ok = vessel.Autopilot.SetMode(VesselAutopilot.AutopilotMode.Target);
 
-            // A refusal repeats every re-engage tick; log it at most once a minute per vessel.
-            if (ok || !_lastRefusalLog.TryGetValue(vessel.id, out float last) || Time.unscaledTime - last > 60f)
+            // Repeated every re-engage tick when the game refuses or something else takes SAS off: once a minute per vessel is enough.
+            string key = vessel.id + (ok ? "+" : "-");
+            if (!_lastHoldLog.TryGetValue(key, out float last) || Time.unscaledTime - last > 60f)
             {
-                if (!ok)
-                    _lastRefusalLog[vessel.id] = Time.unscaledTime;
+                _lastHoldLog[key] = Time.unscaledTime;
                 Write($"{reason}: target hold on {vessel.vesselName} " +
                       (ok ? $"engaged (was SAS {(sasOn ? previous.ToString() : "off")})" : "refused by KSP (no SAS level 3 or no target)"));
             }
             return ok;
         }
 
-        private static readonly System.Collections.Generic.Dictionary<Guid, float> _lastRefusalLog =
-            new System.Collections.Generic.Dictionary<Guid, float>();
+        private static readonly System.Collections.Generic.Dictionary<string, float> _lastHoldLog =
+            new System.Collections.Generic.Dictionary<string, float>();
+
+        /// <summary>Takes a vessel's attitude from its MechJeb (Smart A.S.S.): it has the last word after SAS, and with it on the nose never came to the target.</summary>
+        public static void FreeAttitude(Vessel vessel)
+        {
+            MechJebCore core = vessel != null && vessel.loaded ? vessel.GetMasterMechJeb() : null;
+            if (core?.Attitude == null || core.Attitude.Users.Count == 0)
+                return;
+            MechJebModuleSmartASS smart = core.GetComputerModule<MechJebModuleSmartASS>();
+            if (smart != null)
+                smart.target = MechJebModuleSmartASS.Target.OFF;
+            core.Attitude.attitudeDeactivate();
+            Write($"MechJeb's hold of the attitude of {vessel.vesselName} is off for the docking");
+        }
 
         private void OnPartCouple(GameEvents.FromToAction<Part, Part> action)
         {

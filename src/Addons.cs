@@ -13,9 +13,8 @@ namespace MechJebTweaks
             Unlock.Unlocks.Read();
             TechTreeFeatures.Apply();
 
-            if (Settings.WarpGuardEnabled)
-                WarpPatch.Apply();
-            else
+            WarpPatch.Apply();   // also for WarpHold
+            if (!Settings.WarpGuardEnabled)
                 Log.Info("warp guard disabled in Settings.cfg");
 
             if (Settings.LandingWarpEnabled)
@@ -28,6 +27,8 @@ namespace MechJebTweaks
             else
                 Log.Info("thrust cap disabled in Settings.cfg");
 
+            Landing.LimitersPatch.Apply();
+            PhysicsWarp.ExecutorForUs.Apply();
             Ascent.OverheatGuard.Apply();
             Ascent.AscentProfiles.Apply();
             Ascent.AscentRanges.Apply();
@@ -64,6 +65,8 @@ namespace MechJebTweaks
             GameEvents.onVesselWasModified.Add(OnVesselEvent);
             GameEvents.onVesselChange.Add(OnVesselEvent);
             GameEvents.onStageActivate.Add(OnStage);
+            GameEvents.onTimeWarpRateChanged.Add(OnRate);
+            GameEvents.onAlarmTriggered.Add(OnAlarm);
             ThrustTracker.Invalidate();
         }
 
@@ -72,6 +75,9 @@ namespace MechJebTweaks
             GameEvents.onVesselWasModified.Remove(OnVesselEvent);
             GameEvents.onVesselChange.Remove(OnVesselEvent);
             GameEvents.onStageActivate.Remove(OnStage);
+            GameEvents.onTimeWarpRateChanged.Remove(OnRate);
+            GameEvents.onAlarmTriggered.Remove(OnAlarm);
+            WarpHold.Release("leaving the flight scene");
             Ascent.RangeRunner.Restore("leaving the flight scene");
             Ascent.AscentRanges.SaveIfDirty(true);
         }
@@ -80,8 +86,17 @@ namespace MechJebTweaks
         {
             if (Settings.WarpGuardEnabled)
                 ThrustTracker.Sample(FlightGlobals.ActiveVessel);
+            WarpHold.Tick(FlightGlobals.ActiveVessel);
             Ascent.RangeRunner.Tick(FlightGlobals.ActiveVessel);
             Ascent.RadiatorControl.Tick(FlightGlobals.ActiveVessel);
+        }
+
+        private void OnRate() => WarpHold.OnRate();
+
+        private void OnAlarm(AlarmTypeBase alarm)
+        {
+            if (alarm != null && (alarm.HaltWarp || alarm.PauseGame))
+                WarpHold.Stopped($"the alarm \"{alarm.title}\"");
         }
 
         private void OnVesselEvent(Vessel vessel) => ThrustTracker.Invalidate();

@@ -18,10 +18,15 @@ namespace MechJebTweaks.Landing
         private static string Folder =>
             Path.Combine(KSPUtil.ApplicationRootPath, "GameData", "MechJebTweaks", "PluginData", "LandingProfiles");
 
-        /// <summary>Names of the profiles saved for this body, sorted.</summary>
-        public static List<string> List(CelestialBody body)
+        internal sealed class Profile
         {
-            var names = new List<string>();
+            public string Name, File;
+        }
+
+        /// <summary>The profiles saved for this body, sorted by name.</summary>
+        public static List<Profile> List(CelestialBody body)
+        {
+            var found = new List<Profile>();
             try
             {
                 if (Directory.Exists(Folder))
@@ -31,24 +36,36 @@ namespace MechJebTweaks.Landing
                         if (root == null || root.GetValue("body") != body.bodyName)
                             continue;
                         string name = root.GetValue("name");
-                        names.Add(string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(file) : name);
+                        found.Add(new Profile { Name = string.IsNullOrEmpty(name) ? Path.GetFileNameWithoutExtension(file) : name, File = file });
                     }
             }
             catch (Exception e)
             {
                 Log.Warning($"landing profiles: cannot list {Folder}: {e.Message}");
             }
-            return names.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToList();
+            return found.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
-        private static string FileOf(string name)
+        /// <summary>The file of a body's profile. Before 0.2.3 it was the name alone, and one saved for another body under the same name wrote it over: such a file is
+        /// read as it is and gets the new name with the next saving.</summary>
+        private static string FileOf(string name, string body) => Path.Combine(Folder, Safe(body + " - " + name.Trim()) + ".cfg");
+
+        /// <summary>A name as a config value holds it: «//» begins a comment there and braces a node.</summary>
+        private static string Clean(string name)
         {
-            string safe = new string(name.Trim().Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
-            return Path.Combine(Folder, safe + ".cfg");
+            string s = name.Replace("{", "(").Replace("}", ")");
+            while (s.Contains("//"))
+                s = s.Replace("//", "/");
+            return s.Trim().TrimEnd('/').Trim();
         }
+
+        private static string Safe(string name) => new string(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
 
         public static void Save(string name, CelestialBody body)
         {
+            name = Clean(name);
+            if (name.Length == 0)
+                return;
             var root = new ConfigNode(RootName);
             root.AddValue("name", name.Trim());
             root.AddValue("body", body.bodyName);
@@ -58,16 +75,29 @@ namespace MechJebTweaks.Landing
             Directory.CreateDirectory(Folder);
             var file = new ConfigNode();
             file.AddNode(root);
-            file.Save(FileOf(name));
+            string old = List(body).Find(p => p.Name == name)?.File, path;
+            if (old != null && !Path.GetFileName(old).Equals(Safe(name) + ".cfg", StringComparison.OrdinalIgnoreCase))
+                path = old;
+            else
+            {
+                // «a:b» and «a?b», «Work» and «work» make one file name: the other profile is not written over
+                path = FileOf(name, body.bodyName);
+                for (int i = 2; File.Exists(path); i++)
+                    path = FileOf(name + " " + i, body.bodyName);
+            }
+            file.Save(path);
+            if (old != null && old != path)
+                File.Delete(old);
             Log.Info($"landing profiles: saved \"{name.Trim()}\" for {body.bodyName}: {DeorbitSettings.Describe()}; braking plan {BrakePlan.Describe()}");
         }
 
-        public static bool Load(string name)
+        public static bool Load(Profile profile, CelestialBody body)
         {
-            ConfigNode root = ConfigNode.Load(FileOf(name))?.GetNode(RootName);
+            string name = profile.Name;
+            ConfigNode root = File.Exists(profile.File) ? ConfigNode.Load(profile.File)?.GetNode(RootName) : null;
             if (root == null)
             {
-                Log.Warning($"landing profiles: no profile \"{name}\" in {FileOf(name)}");
+                Log.Warning($"landing profiles: no profile \"{name}\" for {body.bodyName}");
                 return false;
             }
             DeorbitSettings.ReadFrom(root, root.GetValue("body"));
@@ -77,10 +107,11 @@ namespace MechJebTweaks.Landing
             return true;
         }
 
-        public static void Delete(string name)
+        public static void Delete(Profile profile, CelestialBody body)
         {
-            File.Delete(FileOf(name));
-            Log.Info($"landing profiles: deleted \"{name}\"");
+            if (File.Exists(profile.File))
+                File.Delete(profile.File);
+            Log.Info($"landing profiles: deleted \"{profile.Name}\" of {body.bodyName}");
         }
 
         /// <summary>The body's default profile: the settings as the mod ships them, the plan from its atmosphere.</summary>

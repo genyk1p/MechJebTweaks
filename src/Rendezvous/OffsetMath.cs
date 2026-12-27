@@ -24,11 +24,19 @@ namespace MechJebTweaks.Rendezvous
             public Vector3d DeltaV;
             public double UT;
             public double Miss;
+            /// <summary>What went wrong, for the log.</summary>
             public string Error;
+            /// <summary>The same for the player: a key of the localization; null — the offset cannot be reached.</summary>
+            public string Key;
             /// <summary>Only for aimed corrections: when the target is passed, and the burn to match its velocity there.</summary>
             public double ArrivalUT;
             public double BrakeDv;
         }
+
+        internal const string NoTransfer = "#LOC_MJTweaks_RZ_WhyNoTransfer";
+
+        /// <summary>Why there is no burn, in the player's words.</summary>
+        public static string Why(Result r) => KSP.Localization.Localizer.Format(r.Key ?? "#LOC_MJTweaks_RZ_WhyNoOffset");
 
         /// <summary>Closest approach distance to the target if an impulsive burn dV happens at ut.</summary>
         public static double MissAfterBurn(Orbit orbit, double ut, Vector3d dV, Orbit target)
@@ -71,7 +79,7 @@ namespace MechJebTweaks.Rendezvous
             }
 
             if (bestSensitivity <= 0)
-                return new Result { Error = "miss distance does not respond to small burns" };
+                return new Result { Error = "miss distance does not respond to small burns", Key = "#LOC_MJTweaks_RZ_WhyNoResponse" };
 
             // Solve on both sides and keep the cheaper correction.
             Result plus = Solve(orbit, ut, baseDv, best, target, distance, bestSensitivity);

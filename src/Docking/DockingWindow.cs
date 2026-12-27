@@ -105,6 +105,13 @@ namespace MechJebTweaks.Docking
             Condition(pair.RotationOk, Localizer.Format("#LOC_MJTweaks_DK_CondTurn", Seconds(a.TurnTime90), otherLoaded ? Seconds(b.TurnTime90) : "—", Settings.DockingMaxTurnTime90.ToString("F0")));
             Condition(pair.RcsOk, Localizer.Format("#LOC_MJTweaks_DK_CondRcs", pair.RcsBlocks, pair.RcsPropellant.Length > 0 ? pair.RcsPropellant : "—", pair.RcsPropellantAmount.ToString("F1")));
 
+            if (pair.PortProblem != null)
+                Condition(false, Localizer.Format(pair.PortProblem));
+            if (!pair.RcsPushes)
+                Condition(false, Localizer.Format("#LOC_MJTweaks_DK_CondRcsPush"));
+            if (pair.RollLeft > 0)
+                Condition(false, Localizer.Format("#LOC_MJTweaks_DK_Roll", pair.RollLeft.ToString("F1")));
+
             // Not a start condition: in orbit KSP only simulates the other vessel within ~200 m, it aims itself once we get there.
             if (otherLoaded)
                 GUILayout.Label(pair.Simulated
@@ -136,7 +143,7 @@ namespace MechJebTweaks.Docking
             if (!string.IsNullOrEmpty(_buttonNote) && !pair.Simulated)
                 GUILayout.Label(_buttonNote);
 
-            DockingTelemetry.KeepTargetHold = GUILayout.Toggle(DockingTelemetry.KeepTargetHold, Localizer.Format("#LOC_MJTweaks_DK_KeepHold"));
+            DockingTelemetry.Keep(GUILayout.Toggle(DockingTelemetry.KeepTargetHold, Localizer.Format("#LOC_MJTweaks_DK_KeepHold")), Vessel);
         }
 
         private void DrawAutopilot(DockingPair pair)
@@ -148,9 +155,10 @@ namespace MechJebTweaks.Docking
             GUILayout.Space(6);
             if (autopilot.Enabled)
             {
-                string phase = Localizer.Format(autopilot.Status);
+                string phase = Localizer.Format(autopilot.Status, autopilot.RollLeft.ToString("F1"));
                 string next = autopilot.NextCheckpoint > 0 ? $"{autopilot.NextCheckpoint:F0} m" : Localizer.Format("#LOC_MJTweaks_DK_AP_TheTarget");
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_DK_AP_StatusLine", phase, next, autopilot.LegSpeed.ToString("F2")), _green);
+                WarpGuard.WarpHold.Draw();
                 if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_DK_AP_StopButton"), GUILayout.Height(30f)))
                     autopilot.Stop("#LOC_MJTweaks_DK_AP_Stopped");
                 return;
@@ -181,11 +189,18 @@ namespace MechJebTweaks.Docking
                 if (!pair.RcsOk)
                     Blocker(Localizer.Format("#LOC_MJTweaks_DK_CondRcs", pair.RcsBlocks, pair.RcsPropellant.Length > 0 ? pair.RcsPropellant : "—", pair.RcsPropellantAmount.ToString("F1")),
                         Localizer.Format("#LOC_MJTweaks_DK_HintRcs"));
+                if (!pair.RcsPushes)
+                    Blocker(Localizer.Format("#LOC_MJTweaks_DK_CondRcsPush"), null);
+                if (pair.PortProblem != null)
+                    Blocker(Localizer.Format(pair.PortProblem), null);
             }
             else if (reason != null)
                 GUILayout.Label(Localizer.Format(reason, Settings.DockingFarStartMax.ToString("F0")), _red);
             else
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_DK_Ready"), _green);
+            // not a bar: the vessels have yet to face each other; the autopilot waits for it at the last point
+            if (pair.RollLeft > 0)
+                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_DK_Roll", pair.RollLeft.ToString("F1")), _hint);
 
             GUI.enabled = reason == null;
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_DK_AP_StartButton"), GUILayout.Height(30f)))
@@ -196,7 +211,8 @@ namespace MechJebTweaks.Docking
         private static void Blocker(string condition, string hint)
         {
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_DK_No") + "  " + condition, _red);
-            GUILayout.Label("    " + hint);
+            if (hint != null)
+                GUILayout.Label("    " + hint);
         }
 
         /// <summary>RCS acceleration and the approach speeds computed from it — a hint for manual docking.</summary>

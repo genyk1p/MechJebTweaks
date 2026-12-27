@@ -34,7 +34,7 @@ namespace MechJebTweaks.Rendezvous
         private bool _statusIsError;
 
         private static GUIStyle _red;
-        private static GUIStyle _green;
+        private static GUIStyle _green, _yellow;
 
         private static GUIStyle _routeToggle;
         private static GUIStyle _routeToggleRed;
@@ -67,6 +67,7 @@ namespace MechJebTweaks.Rendezvous
             if (!Core.Target.NormalTargetExists)
             {
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_NoTarget"));
+                DrawRunning(Planetarium.GetUniversalTime());
                 base.WindowGUI(windowID);
                 return;
             }
@@ -83,13 +84,15 @@ namespace MechJebTweaks.Rendezvous
             if (orbit == null || target.referenceBody != orbit.referenceBody)
             {
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_OtherSoi"));
+                DrawRunning(now);
                 base.WindowGUI(windowID);
                 return;
             }
 
             double closestUT = orbit.NextClosestApproachTime(target, startUT);
             double miss = orbit.Separation(target, closestUT);
-            double distance = Math.Max(1.0, OffsetDistance.Val);
+            double least = SafeRendezvousAutopilot.MinDistance(Vessel, Core.Target.Target);
+            double distance = Math.Max(least, OffsetDistance.Val);
 
             GUILayout.BeginVertical();
 
@@ -100,13 +103,21 @@ namespace MechJebTweaks.Rendezvous
 
             GUILayout.BeginHorizontal();
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_ClosestApproach"), GUILayout.ExpandWidth(true));
-            GUILayout.Label(FormatDistance(miss), miss < distance ? _red : _green, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Units.Distance(miss), miss < distance ? _red : _green, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
 
             GuiUtils.SimpleLabel(Localizer.Format("#LOC_MJTweaks_RZ_RelInclination"), orbit.RelativeInclination(target).ToString("F2") + "°");
 
             // While the safe rendezvous autopilot runs it owns the maneuver nodes: no manual buttons.
             if (DrawAutopilot(now))
+            {
+                GUILayout.EndVertical();
+                base.WindowGUI(windowID);
+                return;
+            }
+
+            // by hand too the offset would count from the centre of a moon
+            if (Core.Target.Target is CelestialBody)
             {
                 GUILayout.EndVertical();
                 base.WindowGUI(windowID);
@@ -121,12 +132,14 @@ namespace MechJebTweaks.Rendezvous
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_Phasing")))
                 PlacePhasingOrbit(orbit, target, startUT);
-            PhasingOffset.Text = GUILayout.TextField(PhasingOffset.Text, GUILayout.Width(70f));
-            GUILayout.Label("km", GUILayout.ExpandWidth(false));
+            PhasingOffset.Typed().Text = GUILayout.TextField(PhasingOffset.Text, GUILayout.Width(70f));
+            GUILayout.Label(Units.Km, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_PhasingHint"));
 
-            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_RZ_Offset"), OffsetDistance, "m");
+            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_RZ_Offset"), OffsetDistance.Typed(), Units.M);
+            if (OffsetDistance.Val < least)
+                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_OffsetLeast", least.ToString("F0")), _yellow);
 
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_Hohmann")))
                 Place(() => OffsetMath.HohmannWithOffset(orbit, target, startUT, distance), "#LOC_MJTweaks_RZ_PlannedMiss");
@@ -162,6 +175,20 @@ namespace MechJebTweaks.Rendezvous
             base.WindowGUI(windowID);
         }
 
+        /// <summary>The step of the running autopilot and its stop button, whatever became of the target. False — it does not run.</summary>
+        private bool DrawRunning(double now)
+        {
+            SafeRendezvousAutopilot autopilot = Core.GetComputerModule<SafeRendezvousAutopilot>();
+            if (autopilot == null || !autopilot.Enabled)
+                return false;
+            GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_Running", autopilot.Status), _green);
+            if (!double.IsNaN(autopilot.NextEventUT) && autopilot.NextEventUT > now)
+                GuiUtils.SimpleLabel(Localizer.Format("#LOC_MJTweaks_RZ_AP_NextEvent"), GuiUtils.TimeToDHMS(autopilot.NextEventUT - now));
+            if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_AP_StopButton"), GUILayout.Height(30f)))
+                autopilot.Stop(Localizer.Format("#LOC_MJTweaks_RZ_AP_Stopped"), true);
+            return true;
+        }
+
         /// <summary>
         /// Start/stop of the safe rendezvous autopilot, its current step, or why it cannot start and the
         /// estimated dV of the route. True while it runs.
@@ -177,15 +204,8 @@ namespace MechJebTweaks.Rendezvous
             // autopilot runs (it reads the value every frame).
             AutoPhysicsWarp.DrawRow();
 
-            if (autopilot.Enabled)
-            {
-                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_Running", autopilot.Status), _green);
-                if (!double.IsNaN(autopilot.NextEventUT) && autopilot.NextEventUT > now)
-                    GuiUtils.SimpleLabel(Localizer.Format("#LOC_MJTweaks_RZ_AP_NextEvent"), GuiUtils.TimeToDHMS(autopilot.NextEventUT - now));
-                if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_AP_StopButton"), GUILayout.Height(30f)))
-                    autopilot.Stop(Localizer.Format("#LOC_MJTweaks_RZ_AP_Stopped"), true);
+            if (DrawRunning(now))
                 return true;
-            }
 
             if (autopilot.Current == SafeRendezvousAutopilot.Step.Done || autopilot.Current == SafeRendezvousAutopilot.Step.Stopped)
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_LastResult", autopilot.Status), autopilot.Failed ? _red : _green);
@@ -204,7 +224,7 @@ namespace MechJebTweaks.Rendezvous
                     double accel = state.mass > 0 ? state.thrustAvailable / state.mass : 0;
                     _chosenRoute = SafeRendezvousAutopilot.ChooseRoute(Vessel.orbit, Core.Target.TargetOrbit, now, accel, _routes);
                     // A picked route that is no longer offered (the orbit or the target changed) falls back to the autopilot's choice.
-                    if (_pickedRoute.HasValue && !_routes.Exists(r => r.Kind == _pickedRoute.Value))
+                    if (_pickedRoute.HasValue && !_routes.Exists(r => r.Kind == _pickedRoute.Value && r.Blocked == null))
                         _pickedRoute = null;
                 }
                 double available = Vessel.VesselDeltaV != null ? Vessel.VesselDeltaV.TotalDeltaVVac : double.NaN;
@@ -216,21 +236,25 @@ namespace MechJebTweaks.Rendezvous
                 }
                 else
                     foreach (SafeRendezvousAutopilot.Route route in _routes)
-                        GUILayout.Label(RouteText(route), available < route.DeltaV ? _red : GUI.skin.label);
+                        GUILayout.Label(RouteText(route), route.Blocked != null || available < route.DeltaV ? _red : GUI.skin.label);
+                string said = null;
+                foreach (SafeRendezvousAutopilot.Route route in _routes)
+                    if (route.Blocked != null && route.Blocked != said)
+                        GUILayout.Label(said = route.Blocked, _red);
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_VesselDv", double.IsNaN(available) ? "?" : available.ToString("F0")));
             }
 
             // Small maneuvers on RCS: read once at the start.
             GUILayout.BeginHorizontal();
             RcsSmallBurns = GUILayout.Toggle(RcsSmallBurns, Localizer.Format("#LOC_MJTweaks_RZ_AP_RcsSmall"), GUILayout.ExpandWidth(true));
-            RcsMaxDv.Text = GUILayout.TextField(RcsMaxDv.Text, GUILayout.Width(40f));
-            GUILayout.Label("m/s", GUILayout.ExpandWidth(false));
+            RcsMaxDv.Typed().Text = GUILayout.TextField(RcsMaxDv.Text, GUILayout.Width(40f));
+            GUILayout.Label(Units.Ms, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
             if (RcsSmallBurns)
                 GUILayout.Label(Localizer.Format("#LOC_MJTweaks_RZ_AP_RcsSmallHint",
                     Settings.RzRcsMaxSeconds.ToString("F0"), (100 * Settings.RzRcsPropellantShare).ToString("F0")));
 
-            GUI.enabled = reason == null;
+            GUI.enabled = reason == null && (_routes.Count == 0 || _routes.Exists(r => r.Blocked == null));
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_RZ_AP_StartButton"), GUILayout.Height(30f)))
             {
                 autopilot.Start(this, OffsetDistance.Val, _routes.Count > 1 ? _pickedRoute : null, RcsSmallBurns ? RcsMaxDv.Val : 0);
@@ -248,7 +272,12 @@ namespace MechJebTweaks.Rendezvous
         /// </summary>
         private void RouteToggleLine(SafeRendezvousAutopilot.Route route, double available)
         {
-            bool recommended = route.Kind == _chosenRoute.Kind;
+            if (route.Blocked != null)
+            {
+                GUILayout.Label(RouteText(route), _red);
+                return;
+            }
+            bool recommended = _chosenRoute.Valid && route.Kind == _chosenRoute.Kind;
             bool ticked = _pickedRoute.HasValue ? route.Kind == _pickedRoute.Value : recommended;
             string text = RouteText(route);
             if (recommended)
@@ -316,12 +345,12 @@ namespace MechJebTweaks.Rendezvous
             {
                 if (!result.Ok)
                 {
-                    SetError(Localizer.Format("#LOC_MJTweaks_RZ_Failed", result.Error ?? string.Empty));
+                    SetError(Localizer.Format("#LOC_MJTweaks_RZ_Failed", OffsetMath.Why(result)));
                     return;
                 }
 
                 Vessel.PlaceManeuverNode(Orbit, result.DeltaV, result.UT);
-                _status = Localizer.Format(successKey, FormatDistance(result.Miss), result.DeltaV.magnitude.ToString("F1"));
+                _status = Localizer.Format(successKey, Units.Distance(result.Miss), result.DeltaV.magnitude.ToString("F1"));
                 _statusIsError = false;
             }
             catch (Exception e)
@@ -429,15 +458,13 @@ namespace MechJebTweaks.Rendezvous
 
         private static string Km(double meters) => (meters / 1000).ToString("F0");
 
-        private static string FormatDistance(double meters) =>
-            meters < 10000 ? $"{meters:F0} m" : $"{meters / 1000:F1} km";
-
         private static void InitStyles()
         {
             if (_red != null)
                 return;
 
             _red = new GUIStyle(GUI.skin.label) { normal = { textColor = new Color(1f, 0.35f, 0.3f) } };
+            _yellow = new GUIStyle(GUI.skin.label) { normal = { textColor = new Color(1f, 0.85f, 0.35f) } };
             _green = new GUIStyle(GUI.skin.label) { normal = { textColor = new Color(0.4f, 1f, 0.4f) } };
             _routeToggle = RouteToggle(GUI.skin.toggle.normal.textColor);
             _routeToggleRed = RouteToggle(_red.normal.textColor);

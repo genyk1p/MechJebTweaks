@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using KSP.Localization;
@@ -24,7 +25,7 @@ namespace MechJebTweaks.Landing
     ///    limiters off; the rocket engines brake at the larger of the throttle that puts the fall onto the target and
     ///    the heat floor (the fall aimed EntryOvershoot beyond the target, a margin for the final burn); below the
     ///    braking plan's bottom only the heat floor, until the vessel has cooled off or slowed to EntryHandoverSpeed.
-    /// Plane changes are not done yet: the target must lie under the orbit's track (cross-track within CrossLimit).
+    /// A target off the orbit's plane: <see cref="PlanePlanner"/> turns it first, the way the player picked (<see cref="PlaneChoiceView"/>).
     /// MechJeb picks this module up like its own; the landing window starts and stops it through Users.
     /// </summary>
     public class LandingAutopilot : ComputerModule
@@ -57,9 +58,9 @@ namespace MechJebTweaks.Landing
         public double NextEventUT { get; private set; } = double.NaN;
 
         /// <summary>Apsides within this of the entry altitude count as there, m.</summary>
-        private const double EntryTolerance = 2000;
+        internal const double EntryTolerance = 2000;
         /// <summary>Earliest deorbit or trim burn from now: time to turn, s.</summary>
-        private const double BurnLead = 90;
+        internal const double BurnLead = 90;
         /// <summary>The prediction within this of the aimed overshoot needs no trim, m.</summary>
         private const double TrimTolerance = 5000;
         private const int MaxTrims = 2;
@@ -68,15 +69,18 @@ namespace MechJebTweaks.Landing
         /// picks (<see cref="PlaneChoiceView"/>), a nearer one gets a small turn by itself when over FineCross.
         /// </summary>
         internal const double CrossLimit = 10000;
-        private const double FineCross = 1000;
+        internal const double FineCross = 1000;
         /// <summary>Turns of the plane at most (the main one and corrections after it).</summary>
         private const int MaxPlaneTurns = 3;
 
         // Plane (decision 2)
         private enum PlaneStage { None, Raise, ApoapsisTurn, Lower }
         private PlaneStage _planeStage;
-        private bool _planeDone, _needPlane, _wantHigh;
+        private bool _planeDone, _needPlane, _wantHigh, _turnedHigh;
         private int _planeTurns;
+        /// <summary>What the picked turn cost in the window, m/s: dearer by more than PriceMargin (and PriceSlack m/s) now, the autopilot stops and asks.</summary>
+        private double _promisedDv = double.NaN;
+        private const double PriceMargin = 0.2, PriceSlack = 5;
         private double _highApoapsis, _planeUntil = double.NaN, _landUT = double.NaN, _deorbitUT = double.NaN;
         private PlanePlanner.Turn _highPlan;
         private PlanePlanner.FallModel _fall;
@@ -87,11 +91,13 @@ namespace MechJebTweaks.Landing
 
         private Vessel _vessel;
         private bool _executing;
+        private readonly BurnWatch _burn = new BurnWatch();
+        /// <summary>MechJeb's node executor flies a node for us (<see cref="ExecutorForUs"/>).</summary>
+        internal bool FliesNode => Enabled && _executing;
         private Orbit _orbitBefore;
         private double _plannedDv;
         private double _settleUntil;
         private int _trims;
-        private bool _oldAutowarp;
         private bool _attitudeTaken;
         private double _turnedSince;
         private bool _turned;
@@ -105,7 +111,8 @@ namespace MechJebTweaks.Landing
         /// <summary>Below the band the vessel is handed over once the hottest part is this far under the heat start.</summary>
         private const double HeatHandoverMargin = 0.05;
         private bool _throttleTaken, _rcsTaken, _oldRcs;
-        private bool[] _limiters;
+        /// <summary>The idle that saves ignitions is on (told once in the log).</summary>
+        private bool _idleHeld;
         private float _nextSolveReal;
         private double _nextEntryLogUT;
         private double _aimThrottle, _downFree = double.NaN, _downFull = double.NaN;
@@ -116,8 +123,12 @@ namespace MechJebTweaks.Landing
         private const double TurnBeforeEntry = 40;
 
         // Final (stage 4, decision 8)
-        /// <summary>Above this speed the vessel stays tail first; below it thrust points up with a tilt, m/s.</summary>
-        private const double FinalSlowSpeed = 150;
+        /// <summary>
+        /// Above this speed the vessel stays tail first; below it, and slow sideways (at most FinalMaxHorizontal, or falling so steeply that braking along the
+        /// motion takes nothing off sideways any more: under SteepShare of the fall), thrust points up with a tilt, m/s. By the speed alone the braking
+        /// burn ended with 125 m/s sideways still on in thin air, and nothing took them off (Duna: 40-90 m/s into the ground).
+        /// </summary>
+        private const double FinalSlowSpeed = 150, SteepShare = 0.4;
         /// <summary>The vertical speed profile stops at this share of the spare acceleration (thrust less gravity).</summary>
         private const double FinalBrakeShare = 0.6;
         private const double FlareHeight = 50, FlareSpeed = 5, TouchSpeed = 1;
@@ -125,15 +136,25 @@ namespace MechJebTweaks.Landing
         /// <summary>Horizontal speed wanted towards the target per metre off it, 1/s; at most FinalMaxHorizontal (FinalTouchHorizontal in the flare), m/s.</summary>
         private const double HorizontalGain = 0.05, FinalMaxHorizontal = 20, FinalTouchHorizontal = 3;
         private const double HorizontalTau = 3;
-        /// <summary>Largest tilt of the thrust off vertical when slow, degrees.</summary>
-        private const double MaxTilt = 15;
+        /// <summary>Largest tilt of the thrust off vertical when slow, degrees: ThinTilt where the air hardly presses (from ThinPressure kPa down to none), above ThinTiltHeight m.</summary>
+        private const double MaxTilt = 15, ThinTilt = 35, ThinPressure = 1, ThinTiltHeight = 300;
+        /// <summary>Further than this off the wanted horizontal speed (m/s) the slow descent keeps up to SteerShare of the weight on the engines to steer with, though the
+        /// vertical profile asks for no thrust yet; until it is SteerDone off (with one figure for both the vessel swung between upright and MaxTilt every second).</summary>
+        private const double SteerError = 3, SteerDone = 0.7, SteerShare = 0.9;
+        /// <summary>In air thicker than ThinPressure the vessel leans only with this share of its weight on the engines.</summary>
+        private const double ThickLeanShare = 1.2;
+        /// <summary>In the last FlareTiltHeight m a target further than this is given up, m.</summary>
+        private const double OutOfReach = 60;
+        private bool _steering;
         private const double GearHeight = 1000;
         /// <summary>Heights are of the lowest part, less this, m.</summary>
         private const double TouchMargin = 0.5;
         /// <summary>Slow with the air-breathers carrying: never fall faster than this, so there is thrust to steer with, m/s.</summary>
         private const double SlowDescentCap = 50;
-        /// <summary>The braking burn for the target only while the horizontal speed is above this, m/s.</summary>
+        /// <summary>The braking burn for the target only while the horizontal speed is above this, m/s (down to FinalMaxHorizontal while the fall is not steep).</summary>
         private const double FinalAimMinHorizontal = 50;
+        /// <summary>Under FinalSlowSpeed with speed sideways left, the burn goes on at least at this throttle.</summary>
+        private const double FinalEndThrottle = 0.5;
         /// <summary>Tilt limit below FlareTiltHeight m, degrees.</summary>
         private const double FlareTilt = 5, FlareTiltHeight = 100;
         /// <summary>Leaning further than acos of this, the throttle counts only this share of the thrust as vertical.</summary>
@@ -150,7 +171,8 @@ namespace MechJebTweaks.Landing
         /// <summary>A rocket below this share of its propellant is not lit again; a KSPIE engine below KspieLowShare blocks the start.</summary>
         private const double EmptyShare = 0.005, KspieLowShare = 0.05;
         private const double WeakSeconds = 3;
-        /// <summary>The braking burn for the target starts once it needs this deceleration, m/s² (the throttle share depends on which engines run).</summary>
+        /// <summary>The braking burn for the target starts once it needs this deceleration, m/s² (the throttle share depends on which engines run), or
+        /// DeorbitPlanner.FinalLateThrottle of the throttle: a vessel that cannot do 12 m/s² never braked for the target at all.</summary>
         private const double FinalStartAccel = 12;
         /// <summary>
         /// Over the target (closer than OverTargetRadius m, slower sideways than OverTargetHorizontal m/s) the descent on
@@ -169,6 +191,8 @@ namespace MechJebTweaks.Landing
         /// <summary>Straight down from the hover at most this fast, m/s.</summary>
         private const double HoverDescent = 6;
         private const double HoverDeadband = 0.05;
+        /// <summary>The hover ran out of time far from the target: first the speed sideways off, to this (m/s) or for HoverStopSeconds, then down.</summary>
+        private const double HoverStopped = 1, HoverStopSeconds = 60;
         /// <summary>Hovering further than this from the point, the main engines lean (at most HoverTilt degrees) instead of RCS, m.</summary>
         private const double HoverRcsRadius = 30, HoverTilt = 10;
         private HoverState _hoverState;
@@ -196,12 +220,14 @@ namespace MechJebTweaks.Landing
                 return Localizer.Format("#LOC_MJTweaks_LD_NoAtmosphere");
             if (vessel.LandedOrSplashed || vessel.altitude < body.atmosphereDepth || vessel.orbit.eccentricity >= 1)
                 return Localizer.Format("#LOC_MJTweaks_LA_ErrNotOrbiting");
+            if (vessel.patchedConicSolver == null || !vessel.patchedConicsUnlocked())
+                return Localizer.Format("#LOC_MJTweaks_LA_ErrNoNodes");
             var target = new LandingPrediction.Snapshot { Vessel = vessel, Body = body };
             LandingPrediction.ReadTarget(vessel, target);
             if (!target.HasTarget)
                 return Localizer.Format("#LOC_MJTweaks_LA_ErrNoTarget");
-            // Decision 2: a target off the orbit's plane needs a turn the player picks.
-            string plane = PlaneChoiceView.Reason(vessel);
+            // Decision 2: a target off the orbit's plane needs a turn the player picks. On the way down there is no turn any more.
+            string plane = vessel.orbit.PeA < body.atmosphereDepth ? DescentReason(vessel) : PlaneChoiceView.Reason(vessel);
             if (plane != null)
                 return plane;
             // Phase 0 of the plan: an empty KSPIE engine locks the throttle of the whole vessel (CLAUDE.md #13).
@@ -212,6 +238,47 @@ namespace MechJebTweaks.Landing
             if (engines.Count > 0)
                 return Localizer.Format("#LOC_MJTweaks_LE_ErrEngines", engines[0]);
             return null;
+        }
+
+        private static float _descentUntil;
+        private static Vessel _descentOf;
+        private static string _descentReason;
+
+        /// <summary>Why the vessel already falling into the atmosphere cannot come down on the target (localized), or null; found once a second.</summary>
+        private static string DescentReason(Vessel vessel)
+        {
+            if (_descentOf == vessel && Time.realtimeSinceStartup < _descentUntil)
+                return _descentReason;
+            _descentOf = vessel;
+            _descentUntil = Time.realtimeSinceStartup + 1;
+            DeorbitPlanner.MeasureEntryBrake(vessel);
+            double down = DeorbitPlanner.OffDescent(vessel, out double cross);
+            // Far from the fall the track, which turns with the body, is no great circle: the more allowance the further the target.
+            _descentReason = double.IsNaN(down) ? Localizer.Format("#LOC_MJTweaks_LA_ErrNoFall")
+                : Math.Abs(cross) > CrossLimit + 0.03 * Math.Abs(down) ? Localizer.Format("#LOC_MJTweaks_LA_ErrCrossDown", (Math.Abs(cross) / 1000).ToString("F1")) : null;
+            return _descentReason;
+        }
+
+        /// <summary>RCS was on and is off for the entry: a save written now has it off, and nobody leads the vessel after its load.</summary>
+        [Persistent(pass = (int)Pass.LOCAL)]
+        public bool RcsOffForEntry;
+
+        public override void OnStart(PartModule.StartState state)
+        {
+            base.OnStart(state);
+            if (RcsOffForEntry && HighLogic.LoadedSceneIsFlight)
+                Core.StartCoroutine(RcsBack());
+        }
+
+        private IEnumerator RcsBack()
+        {
+            while (Vessel != null && Vessel.packed)
+                yield return null;
+            if (Vessel == null || Enabled || !RcsOffForEntry)
+                yield break;
+            RcsOffForEntry = false;
+            Vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, true);
+            Log.Info($"landing autopilot: {Vessel.vesselName}: saved in the middle of an entry, RCS back on");
         }
 
         public void Start(object user) => Users.Add(user);
@@ -231,7 +298,11 @@ namespace MechJebTweaks.Landing
         protected override void OnModuleEnabled()
         {
             _vessel = Vessel;
+            // the line and the step of the last run: a start that is refused must not show them
+            Current = Step.Idle;
+            Status = string.Empty;
             _executing = false;
+            _burn.Reset();
             _settleUntil = 0;
             _trims = 0;
             _turned = false;
@@ -244,13 +315,15 @@ namespace MechJebTweaks.Landing
             Failed = false;
             NextEventUT = double.NaN;
             _planeStage = PlaneStage.None;
-            _planeDone = _needPlane = _wantHigh = false;
+            _planeDone = _needPlane = _wantHigh = _turnedHigh = false;
             _planeTurns = 0;
-            _planeUntil = _landUT = _deorbitUT = double.NaN;
+            _planeUntil = _landUT = _deorbitUT = _promisedDv = double.NaN;
+            _weakSince = double.NaN;
             _highPlan = null;
             PlanePlanner.Option picked = PlaneChoiceView.Selected;
             if (picked != null)
             {
+                _promisedDv = picked.Turn.DeltaV;
                 _wantHigh = picked.Turn.High;
                 _highApoapsis = picked.ApoapsisRadius;
                 double day = Math.Abs(Vessel.mainBody.rotationPeriod);
@@ -259,32 +332,46 @@ namespace MechJebTweaks.Landing
                     ? picked.Turn.LandUT + day / 2
                     : Math.Max(PlaneChoiceView.SelectedUntil(picked), picked.Turn.LandUT + Vessel.orbit.period / 4);
             }
-            _oldAutowarp = Core.Node.Autowarp;
-            Core.Node.Autowarp = true;
-            int removed = Vessel.patchedConicSolver.maneuverNodes.Count;
-            Vessel.RemoveAllManeuverNodes();
             Log.Info($"landing autopilot: started on {Vessel.vesselName}, {OrbitText(Vessel.orbit)}; {DeorbitSettings.Describe()}; " +
-                     $"braking plan {(BrakePlan.Enabled ? BrakePlan.Describe() : "off")}" + (removed > 0 ? $"; removed {removed} planned node(s)" : "") +
+                     $"braking plan {(BrakePlan.Enabled ? BrakePlan.Describe() : "off")}" +
                      (picked == null ? "" : picked.Turn.High
                          ? $"; plane: high turn via {(_highApoapsis - Vessel.mainBody.Radius) / 1000:F0} km, about {picked.Turn.DeltaV:F0} m/s"
                          : $"; plane: low turn, landing within {_planeUntil - Planetarium.GetUniversalTime():F0} s, about {picked.Turn.DeltaV:F0} m/s"));
             // Decision 3: above the air start altitude only the vacuum part runs (and the burns are planned on it).
             if (LandingEngines.Chosen)
+            {
+                LandingEngines.Hold(Vessel);
                 LandingEngines.StartVacuum(Vessel);
+            }
+            if (!LandingPrediction.HoldGoal(Vessel))
+            {
+                Stop(Localizer.Format("#LOC_MJTweaks_LA_ErrNoTarget"), true);
+                return;
+            }
             PlanNext();
+        }
+
+        /// <summary>The part with this MechJeb is lost: MechJeb does not switch its modules off then, and another one on the vessel would go on with this goal.</summary>
+        public override void OnDestroy()
+        {
+            if (Enabled)
+                LandingPrediction.LetGoal();
+            base.OnDestroy();
         }
 
         protected override void OnModuleDisabled()
         {
+            LandingPrediction.LetGoal();
             if (_executing && Core.Node.Enabled)
                 Core.Node.Abort();
             _executing = false;
             StopWarp();
+            AutoPhysicsWarp.DropOurs();
             if (_rocketsOff.Count > 0)
                 RelightRockets("autopilot stopped");
+            LandingEngines.LetGo();
             ReleaseThrottle();
             ReleaseAttitude();
-            Core.Node.Autowarp = _oldAutowarp;
             NextEventUT = double.NaN;
             if (Current != Step.Done && Current != Step.Stopped)
             {
@@ -306,12 +393,29 @@ namespace MechJebTweaks.Landing
             }
 
             double now = Planetarium.GetUniversalTime();
+            if (_executing && Away(now))
+                return;
             if (_executing)
             {
                 if (Core.Node.Enabled)
                 {
                     var nodes = Vessel.patchedConicSolver.maneuverNodes;
                     NextEventUT = nodes.Count > 0 ? nodes[0].UT : double.NaN;
+                    BurnWatch.Verdict burn = _burn.Look(Core, Vessel, _plannedDv, now);
+                    if (burn == BurnWatch.Verdict.Done)
+                    {
+                        nodes[0].RemoveSelf();
+                        Core.Node.Abort();
+                    }
+                    else if (burn == BurnWatch.Verdict.Dead)
+                    {
+                        Log.Info($"landing autopilot: {Current}: the burn is on and nothing comes off it, stopping");
+                        _executing = false;
+                        Core.Node.Abort();
+                        string text = Localizer.Format("#LOC_MJTweaks_LA_ErrNoThrust");
+                        ScreenMessages.PostScreenMessage(text, 10f, ScreenMessageStyle.UPPER_CENTER);
+                        Stop(text, true);
+                    }
                     return;
                 }
                 _executing = false;
@@ -372,9 +476,16 @@ namespace MechJebTweaks.Landing
             double now = Planetarium.GetUniversalTime();
             double h = DeorbitSettings.EntryAltitudeFor(body);
 
+            DeorbitPlanner.MeasureEntryBrake(Vessel);
             // Started already on the way down: only the trims and the coast are left.
             if (orbit.PeA < body.atmosphereDepth)
             {
+                string off = DescentReason(Vessel);
+                if (off != null)
+                {
+                    Stop(off, true);
+                    return;
+                }
                 TrimOrCoast();
                 return;
             }
@@ -390,6 +501,12 @@ namespace MechJebTweaks.Landing
                 }
                 else if (orbit.ApA > h + EntryTolerance)
                 {
+                    ut = Upcoming(orbit, orbit.NextPeriapsisTime(now), now);
+                    dV = OrbitalManeuverCalculator.DeltaVToChangeApoapsis(orbit, ut, body.Radius + h);
+                }
+                else if (orbit.ApA < h - EntryTolerance)
+                {
+                    // Below the entry orbit: up to it first (made circular where it was, it stayed there and the autopilot gave up).
                     ut = Upcoming(orbit, orbit.NextPeriapsisTime(now), now);
                     dV = OrbitalManeuverCalculator.DeltaVToChangeApoapsis(orbit, ut, body.Radius + h);
                 }
@@ -504,7 +621,7 @@ namespace MechJebTweaks.Landing
                 Stop(Localizer.Format("#LOC_MJTweaks_LA_ErrNoTarget"), true);
                 return true;
             }
-            PlanePlanner.Circle circle = PlanePlanner.CircleOf(Vessel, now, out _);
+            PlanePlanner.Circle circle = PlanePlanner.CircleOf(Vessel, now, out double ready);
             _fall = PlanePlanner.Fall(Vessel, circle);
             if (_fall == null)
             {
@@ -516,13 +633,16 @@ namespace MechJebTweaks.Landing
             if (_wantHigh)
             {
                 _wantHigh = false;
-                PlanePlanner.Turn high = PlanePlanner.HighTurn(body, circle, _fall, target.Value, now, now, _highApoapsis, _planeUntil);
+                _turnedHigh = true;   // the low turns after it are corrections
+                PlanePlanner.Turn high = PlanePlanner.HighTurn(body, circle, _fall, target.Value, now, ready, _highApoapsis, _planeUntil);
                 if (high == null)
                 {
                     Log.Info($"landing autopilot: plane: no high turn via {(_highApoapsis - body.Radius) / 1000:F0} km lands before {_planeUntil - now:F0} s, stopping");
                     Stop(Localizer.Format("#LOC_MJTweaks_LA_ErrNoPlane"), true);
                     return true;
                 }
+                if (Dearer(high.DeltaV))
+                    return true;
                 _highPlan = high;
                 _planeStage = PlaneStage.Raise;
                 _planeUntil = high.LandUT + orbit.period;
@@ -537,7 +657,7 @@ namespace MechJebTweaks.Landing
             }
 
             double until = double.IsNaN(_planeUntil) ? now + DefaultDeorbitWait(orbit) + _fall.Tau : _planeUntil;
-            PlanePlanner.Turn best = PlanePlanner.Cheapest(PlanePlanner.LowTurns(body, circle, _fall, target.Value, now, now, until), until);
+            PlanePlanner.Turn best = PlanePlanner.Cheapest(PlanePlanner.LowTurns(body, circle, _fall, target.Value, now, ready, until), until);
             if (best == null && _planeTurns == 0 && !double.IsNaN(_planeUntil) && double.IsNaN(_landUT))
             {
                 // A turn was picked in the window, but its pass is not found now: deorbiting as it comes would miss by far.
@@ -570,13 +690,26 @@ namespace MechJebTweaks.Landing
             if (double.IsNaN(_planeUntil) && cross > CrossLimit)
             {
                 Log.Info("landing autopilot: plane: the target is far off the plane and no turn was picked, stopping");
+                PlaneChoiceView.Outdated();   // the choice said none was needed: counted anew at once, with ways to pick
                 Stop(Localizer.Format("#LOC_MJTweaks_PL_Choose"), true);
                 return true;
             }
+            if (_planeTurns == 0 && !_turnedHigh && Dearer(best.DeltaV))
+                return true;
             _planeTurns++;
             _planeStage = PlaneStage.None;
             Log.Info($"landing autopilot: plane: turn {_planeTurns}: {best.Angle * Mathf.Rad2Deg:F3}° in {best.NodeUT - now:F0} s, {best.TurnDeltaV:F1} m/s");
             Execute(Step.Plane, orbit, PlanePlanner.TurnBurn(orbit, best, best.NodeUT), best.NodeUT);
+            return true;
+        }
+
+        /// <summary>The picked turn costs clearly more than the window promised: stops and asks (true).</summary>
+        private bool Dearer(double dv)
+        {
+            if (double.IsNaN(_promisedDv) || dv <= _promisedDv * (1 + PriceMargin) + PriceSlack)
+                return false;
+            Log.Info($"landing autopilot: plane: the turn costs {dv:F0} m/s now, {_promisedDv:F0} when it was picked, stopping");
+            Stop(Localizer.Format("#LOC_MJTweaks_LA_ErrDearer", dv.ToString("F0"), _promisedDv.ToString("F0")), true);
             return true;
         }
 
@@ -623,10 +756,43 @@ namespace MechJebTweaks.Landing
         }
 
         /// <summary>How long the deorbit is waited for when the plane needs no turn, s.</summary>
-        internal static double DefaultDeorbitWait(Orbit orbit) => BurnLead + 1.1 * GroundPeriod(orbit);
+        internal static double DefaultDeorbitWait(Orbit orbit) => DefaultDeorbitWait(orbit, orbit.period);
+
+        /// <summary>The same on a circle of this period in the orbit's plane.</summary>
+        internal static double DefaultDeorbitWait(Orbit orbit, double period) => BurnLead + 1.1 * GroundPeriod(orbit, period);
+
+        /// <summary>The vessel was not the active one at this time (real, s): the game takes the maneuver nodes of a vessel left and reads them again in some frames
+        /// after the return.</summary>
+        private float _awayAt = float.NegativeInfinity;
+        private const float ReturnSeconds = 2;
+
+        /// <summary>The player has gone to a vessel nearby or out as a kerbal, or has come back just now, and a burn was waited for: its node is not to be judged yet.
+        /// True — wait.</summary>
+        private bool Away(double now)
+        {
+            if (!Vessel.isActiveVessel)
+                _awayAt = Time.realtimeSinceStartup;
+            if (Time.realtimeSinceStartup - _awayAt < ReturnSeconds)
+                return true;
+            // back, and MechJeb gave the node up in between: it is there again and still ahead
+            if (!Core.Node.Enabled && !float.IsNegativeInfinity(_awayAt) && Vessel.patchedConicSolver != null && Vessel.patchedConicSolver.maneuverNodes.Count > 0
+                && Vessel.patchedConicSolver.maneuverNodes[0].UT > now + 5)
+            {
+                Log.Info($"landing autopilot: {Current}: back on the vessel, its node goes on");
+                Core.Node.ExecuteOneNode(this);
+            }
+            _awayAt = float.NegativeInfinity;
+            return false;
+        }
 
         private void Execute(Step step, Orbit orbit, Vector3d dV, double ut)
         {
+            if (!BurnWatch.AnyEngineOn(Vessel))
+            {
+                Stop(Localizer.Format("#LOC_MJTweaks_AP_ErrNoEngine"), true);
+                return;
+            }
+            _burn.Reset();
             Vessel.RemoveAllManeuverNodes();
             Vessel.PlaceManeuverNode(orbit, dV, ut);
             _orbitBefore = new Orbit(orbit.inclination, orbit.eccentricity, orbit.semiMajorAxis, orbit.LAN,
@@ -647,6 +813,8 @@ namespace MechJebTweaks.Landing
             Status = StepName(Step.Coast);
             _turned = false;
             _turnedSince = double.NaN;
+            // the player's own nodes: they stand until there is a plan
+            Vessel.RemoveAllManeuverNodes();
             Log.Info($"landing autopilot: coasting tail first, roll {DeorbitSettings.Roll.Val:F0}°");
         }
 
@@ -656,6 +824,7 @@ namespace MechJebTweaks.Landing
             if (Vessel.altitude < body.atmosphereDepth)
             {
                 StopWarp();
+                AutoPhysicsWarp.DropOurs();
                 if (DeorbitSettings.GuideEntry)
                     BeginEntry();
                 else
@@ -728,6 +897,7 @@ namespace MechJebTweaks.Landing
             TakeThrottle();
             _oldRcs = Vessel.ActionGroups[KSPActionGroup.RCS];
             _rcsTaken = true;
+            RcsOffForEntry = _oldRcs;
             // Decision 5: no RCS in the air.
             Vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
             double down = DeorbitPlanner.Now(Vessel, 0, double.NaN, out double cross);
@@ -737,8 +907,8 @@ namespace MechJebTweaks.Landing
 
         /// <summary>
         /// Tail first with the roll; the throttle of the rocket engines is the larger of two: inside the plan's band the
-        /// steady throttle down to its bottom that brings the fall EntryOvershoot beyond the target (re-solved every
-        /// second by the prediction), and the heat floor (decision 6, thresholds in <see cref="DeorbitSettings.HeatStart"/>
+        /// steady throttle down to its bottom that brings the fall EntryOvershoot beyond the target, or nearer when the final could not
+        /// take that much off or stop the vessel (re-solved every second by the prediction), and the heat floor (decision 6, thresholds in <see cref="DeorbitSettings.HeatStart"/>
         /// / HeatFull: from 0 to full throttle); below the band the heat floor alone.
         /// </summary>
         private void Entry(double now)
@@ -775,17 +945,18 @@ namespace MechJebTweaks.Landing
             // moved it by hundreds of km (2026-10-20, 80 km: 0.6 % "for the target", the miss 330 -> 190 km in a minute).
             if (!belowBand && Time.realtimeSinceStartup >= _nextSolveReal)
             {
-                _nextSolveReal = Time.realtimeSinceStartup + 1f;
+                // above the band the figure is only for the log and the first moment of braking
+                _nextSolveReal = Time.realtimeSinceStartup + (Vessel.altitude > top + 2000 ? 10f : 1f);
                 double throttle = DeorbitPlanner.ThrottleForAim(Vessel, DeorbitSettings.EntryOvershoot.Val, Math.Min(top, Vessel.altitude + 1000), bottom,
-                    out _downFree, out _downFull, _airState == AirState.None ? double.NaN : Core.VesselState.thrustAvailable);
+                    out _downFree, out _downFull, _airState == AirState.None ? double.NaN : Core.VesselState.thrustAvailable,
+                    final: DeorbitSettings.GuideFinal && Engines(true).Count == 0);
                 if (!double.IsNaN(throttle))
                     _aimThrottle = throttle;
             }
 
             bool inBand = !belowBand && Vessel.altitude <= top;
             double command = !aligned ? 0 : Math.Max(inBand ? _aimThrottle : 0, floor);
-            if (AirIdle)
-                command = Math.Max(command, AirIdleThrottle);
+            command = Math.Max(command, LeastThrottle());
             Core.Thrust.TargetThrottle = (float)command;
             UpdateAirEngines(now, command, double.NaN, double.NaN);
             if (now >= _nextEntryLogUT || aligned != _wasAligned)
@@ -795,7 +966,7 @@ namespace MechJebTweaks.Landing
                 Log.Info($"landing autopilot: entry: {Vessel.altitude / 1000:F1} km, {Vessel.srfSpeed:F0} m/s, " +
                          $"{(aligned ? "tail first" : $"turning ({off:F1}° off, roll {rollOff:F1}° off)")}, hottest {OverheatGuard.HottestText()}, " +
                          $"throttle {command:F3} (for the target {_aimThrottle:F3} in the band, heat floor {floor:F3}); " +
-                         $"fall without braking {_downFree / 1000:F1} km, at full in the band {_downFull / 1000:F1} km");
+                         $"fall without braking {_downFree / 1000:F1} km, at full in the band {_downFull / 1000:F1} km; {DeorbitPlanner.AimMilliseconds:F0} ms");
             }
         }
 
@@ -816,6 +987,7 @@ namespace MechJebTweaks.Landing
             _brakeLatched = false;
             _gearDone = false;
             _slow = false;
+            _steering = false;
             _overTarget = false;
             _hoverState = HoverState.Off;
             _rcsCommand = null;
@@ -834,10 +1006,10 @@ namespace MechJebTweaks.Landing
         }
 
         /// <summary>
-        /// Decision 8. Fast (until the speed first drops below FinalSlowSpeed): tail first; the throttle is the largest of
+        /// Decision 8. Fast (until the vessel is below FinalSlowSpeed and slow sideways): tail first; the throttle is the largest of
         /// the heat floor, the one the vertical speed profile needs along the retrograde, and, once braking for the target
-        /// needs FinalStartAccel (a late burn), the steady throttle whose stop lands on the target. Slow: thrust up,
-        /// tilted by at most MaxTilt (FlareTilt near the ground) to bring the vessel over the target, the throttle set by
+        /// needs FinalStartAccel or most of the throttle (a late burn), the steady throttle whose stop lands on the target. Slow: thrust up,
+        /// tilted by at most MaxTilt (more in thin air, FlareTilt near the ground) to bring the vessel over the target, the throttle set by
         /// the vertical speed profile (stop at FinalBrakeShare of the spare acceleration, FlareSpeed at FlareHeight,
         /// TouchSpeed at the ground; with the air-breathers carrying, never faster than SlowDescentCap so that there is
         /// thrust to steer with), never climbing; legs at GearHeight. The air-breathers take over from the rockets
@@ -872,10 +1044,10 @@ namespace MechJebTweaks.Landing
             {
                 if (double.IsNaN(_weakSince))
                     _weakSince = now;
-                if (now - _weakSince > WeakSeconds && !AirRunning)
+                if (now - _weakSince > WeakSeconds && (!AirRunning || _airState == AirState.Alone))
                 {
                     Log.Info($"landing autopilot: final: thrust {fullThrust:F0} kN cannot hold the vessel ({aMax:F1} m/s² against {g:F1}), handing over");
-                    Finish();
+                    GiveUp();
                     return;
                 }
                 aMax = Math.Max(aMax, 1.05 * g);
@@ -883,7 +1055,9 @@ namespace MechJebTweaks.Landing
             else
                 _weakSince = double.NaN;
 
-            _slow = _slow || vessel.srfSpeed < FinalSlowSpeed;
+            bool steep = horizontal.magnitude < SteepShare * Math.Abs(vs);
+            _slow = _slow || vessel.srfSpeed < FinalSlowSpeed
+                && (horizontal.magnitude <= FinalMaxHorizontal || steep && horizontal.magnitude <= FinalAimMinHorizontal);
             // The descent cap and the idle throttle as long as the air-breathers run, whoever carries (2026-10-21: with the
             // rockets back, no cap, no thrust from 6.5 to 1.2 km and nothing to steer with — 1.2 km off).
             bool airCarrying = AirIdle;
@@ -930,7 +1104,7 @@ namespace MechJebTweaks.Landing
 
             if (_slow && DeorbitSettings.Hover && _hoverState == HoverState.Off && h <= hoverHeight + HoverEnterMargin)
                 BeginHover(h);
-            if (_hoverState == HoverState.Holding || _hoverState == HoverState.Descending)
+            if (_hoverState != HoverState.Off && _hoverState != HoverState.Skipped)
             {
                 Hover(now, h, g, aMax, up, vs, horizontal, toTarget, aBrake);
                 return;
@@ -948,34 +1122,48 @@ namespace MechJebTweaks.Landing
                 double vertical = aUp / (aMax * cosUp);
                 // Braking for the target only while there is horizontal speed to take off: falling nearly straight, the
                 // burn along the retrograde only slows the fall (2026-10-21: full throttle and 150 m/s on and off).
-                if (horizontal.magnitude > FinalAimMinHorizontal && Time.realtimeSinceStartup >= _nextSolveReal)
+                bool aiming = horizontal.magnitude > FinalAimMinHorizontal || horizontal.magnitude > FinalMaxHorizontal && !steep;
+                if (aiming && Time.realtimeSinceStartup >= _nextSolveReal)
                 {
                     _nextSolveReal = Time.realtimeSinceStartup + 1f;
-                    double x = DeorbitPlanner.ThrottleForAim(vessel, 0, vessel.altitude + 1000, _targetAlt, out _downFree, out _downFull, fullThrust);
+                    double x = DeorbitPlanner.ThrottleForAim(vessel, 0, vessel.altitude + 1000, _targetAlt, out _downFree, out _downFull, fullThrust, toStop: true, begun: _brakeLatched);
                     if (!double.IsNaN(x))
                         _aimThrottle = x;
-                    if (!_brakeLatched && _aimThrottle * aMax >= FinalStartAccel)
+                    if (!_brakeLatched && (_aimThrottle * aMax >= FinalStartAccel || _aimThrottle >= DeorbitPlanner.FinalLateThrottle))
                     {
                         _brakeLatched = true;
                         Log.Info($"landing autopilot: final: braking burn for the target at {vessel.altitude / 1000:F1} km, {vessel.srfSpeed:F0} m/s, " +
                                  $"throttle {_aimThrottle:F2} of {fullThrust:F0} kN, fall without braking {_downFree / 1000:F2} km");
                     }
                 }
-                else if (horizontal.magnitude <= FinalAimMinHorizontal)
+                else if (!aiming)
                     _aimThrottle = 0;
-                aimThrottle = _brakeLatched ? _aimThrottle : 0;
+                aimThrottle = !_brakeLatched ? 0 : aiming && vessel.srfSpeed < FinalSlowSpeed ? Math.Max(_aimThrottle, FinalEndThrottle) : _aimThrottle;
                 command = aligned ? Math.Max(Math.Max(vertical, aimThrottle), floor) : 0;
             }
             else
             {
                 // Over the target: a horizontal speed towards it, slower near it and near the ground.
-                double maxSpeed = h < FlareHeight ? FinalTouchHorizontal : FinalMaxHorizontal;
+                double maxTilt = h < FlareTiltHeight ? FlareTilt : h < ThinTiltHeight ? MaxTilt
+                    : MaxTilt + (ThinTilt - MaxTilt) * Math.Max(0, 1 - vessel.dynamicPressurekPa / ThinPressure);
+                // No faster sideways than what half of the tilt takes off again before the last FlareTiltHeight m.
+                double takenOff = 0.5 * SteerShare * g * Math.Tan(maxTilt * Mathf.Deg2Rad) * Math.Max(0, h - FlareTiltHeight) / Math.Max(5, -vs);
+                double maxSpeed = h < FlareHeight ? FinalTouchHorizontal : Math.Max(FinalTouchHorizontal, Math.Min(FinalMaxHorizontal, takenOff));
                 Vector3d wanted = toTarget * HorizontalGain;
                 if (wanted.magnitude > maxSpeed)
                     wanted = wanted.normalized * maxSpeed;
+                if (h < FlareTiltHeight && toTarget.magnitude > OutOfReach)
+                    wanted = Vector3d.zero;   // too far to get there any more: down without a slide
                 Vector3d aSide = (wanted - horizontal) / HorizontalTau;
-                // Sideways only as a tilt of the upward thrust; less of it near the ground.
-                double maxTilt = h < FlareTiltHeight ? FlareTilt : MaxTilt;
+                // Sideways only as a tilt of the upward thrust: with something to take off, some thrust before the profile asks for it.
+                // In thick air a leaning vessel is pushed the other way by the air it falls through, as hard as a low thrust pulls it (Kerbin at 75 m/s: 15° towards
+                // the target for a minute, and from 25 m off it drifted to 130): there it leans only on the thrust of the braking itself.
+                bool thick = vessel.dynamicPressurekPa > ThinPressure;
+                if (thick && aUp < ThickLeanShare * g)
+                    aSide = Vector3d.zero;
+                _steering = !thick && h > FlareTiltHeight && vs < 0 && aSide.magnitude * HorizontalTau > (_steering ? SteerDone : SteerError);
+                if (_steering)
+                    aUp = Math.Max(aUp, Math.Min(SteerShare * g, aSide.magnitude / Math.Tan(maxTilt * Mathf.Deg2Rad)));
                 double sideMax = aUp * Math.Tan(maxTilt * Mathf.Deg2Rad);
                 if (aSide.magnitude > sideMax)
                     aSide = aSide.normalized * sideMax;
@@ -989,7 +1177,7 @@ namespace MechJebTweaks.Landing
                 double cosNose = Vector3d.Dot(Core.VesselState.thrustForward, up);
                 command = aUp / (aMax * Math.Max(NoseUpLimit, cosNose));
             }
-            command = Math.Max(AirIdle ? AirIdleThrottle : 0, Math.Min(1, command));
+            command = Math.Max(LeastThrottle(), Math.Min(1, command));
             Core.Thrust.TargetThrottle = (float)command;
             UpdateAirEngines(now, command, vs, vDes);
 
@@ -1004,7 +1192,7 @@ namespace MechJebTweaks.Landing
 
         // ---------------------------------------------------------------- hover and RCS (decision 13)
 
-        private enum HoverState { Off, Skipped, Holding, Descending }
+        private enum HoverState { Off, Skipped, Holding, Stopping, Descending }
 
         private void BeginHover(double h)
         {
@@ -1026,14 +1214,24 @@ namespace MechJebTweaks.Landing
         /// <summary>
         /// Holding: thrust straight up, the height held at HoverHeight; RCS gives a horizontal speed towards the target
         /// (HoverGain per metre, at most HoverMaxHorizontal, HoverNearHorizontal within HoverNearRadius). Over the target
-        /// (within HoverArrive m and HoverArriveSpeed m/s for HoverSettle s, or after HoverMaxSeconds) straight down, at
-        /// most HoverDescent m/s and the touchdown flare, RCS still holding the vessel over the point.
+        /// (within HoverArrive m and HoverArriveSpeed m/s for HoverSettle s) straight down, at
+        /// most HoverDescent m/s and the touchdown flare, RCS still holding the vessel over the point. After HoverMaxSeconds
+        /// it lands where it is: Stopping takes the speed sideways off at that height, then down without leaning towards the target.
         /// </summary>
         private void Hover(double now, double h, double g, double aMax, Vector3d up, double vs, Vector3d horizontal, Vector3d toTarget, double aBrake)
         {
             double distance = toTarget.magnitude;
             double wantedVs;
-            if (_hoverState == HoverState.Holding)
+            if (_hoverState == HoverState.Stopping)
+            {
+                wantedVs = Math.Max(-HoverMaxVs, Math.Min(HoverMaxClimb, (DeorbitSettings.HoverHeight.Val - h) / HoverTau));
+                if (horizontal.magnitude < HoverStopped || now - _hoverSince > HoverMaxSeconds + HoverStopSeconds)
+                {
+                    _hoverState = HoverState.Descending;
+                    Log.Info($"landing autopilot: final: {horizontal.magnitude:F2} m/s sideways left, going straight down {distance:F0} m from the target");
+                }
+            }
+            else if (_hoverState == HoverState.Holding)
             {
                 wantedVs = Math.Max(-HoverMaxVs, Math.Min(HoverMaxClimb, (DeorbitSettings.HoverHeight.Val - h) / HoverTau));
                 bool arrived = distance < HoverArrive && horizontal.magnitude < HoverArriveSpeed;
@@ -1044,9 +1242,10 @@ namespace MechJebTweaks.Landing
                 bool timedOut = now - _hoverSince > HoverMaxSeconds;
                 if (arrived && now - _arrivedSince >= HoverSettle || timedOut)
                 {
-                    _hoverState = HoverState.Descending;
+                    bool far = timedOut && !arrived && distance > HoverRcsRadius;
+                    _hoverState = far ? HoverState.Stopping : HoverState.Descending;
                     Log.Info($"landing autopilot: final: {(timedOut ? "hover timed out" : "over the target")} ({distance:F1} m, {horizontal.magnitude:F2} m/s " +
-                             $"after {now - _hoverSince:F0} s), going straight down");
+                             $"after {now - _hoverSince:F0} s), {(far ? "stopping here" : "going straight down")}");
                 }
             }
             else
@@ -1065,11 +1264,11 @@ namespace MechJebTweaks.Landing
             Vector3d direction = up;
             if (distance > HoverRcsRadius)
             {
-                Vector3d wantedFar = toTarget * HorizontalGain;
+                Vector3d wantedFar = _hoverState == HoverState.Holding ? toTarget * HorizontalGain : Vector3d.zero;
                 if (wantedFar.magnitude > FinalMaxHorizontal)
                     wantedFar = wantedFar.normalized * FinalMaxHorizontal;
                 Vector3d aSide = (wantedFar - horizontal) / HorizontalTau;
-                double sideMax = aUp * Math.Tan(HoverTilt * Mathf.Deg2Rad);
+                double sideMax = aUp * Math.Tan((h < FlareTiltHeight ? FlareTilt : HoverTilt) * Mathf.Deg2Rad);
                 if (aSide.magnitude > sideMax)
                     aSide = aSide.normalized * sideMax;
                 Vector3d thrust = up * aUp + aSide;
@@ -1079,7 +1278,7 @@ namespace MechJebTweaks.Landing
             Core.Attitude.attitudeTo(direction, AttitudeReference.INERTIAL_COT, this, true);
             _attitudeTaken = true;
             double cosNose = Vector3d.Dot(Core.VesselState.thrustForward, up);
-            double command = Math.Max(AirIdle ? AirIdleThrottle : 0, Math.Min(1, aUp / (aMax * Math.Max(NoseUpLimit, cosNose))));
+            double command = Math.Max(LeastThrottle(), Math.Min(1, aUp / (aMax * Math.Max(NoseUpLimit, cosNose))));
             Core.Thrust.TargetThrottle = (float)command;
 
             double maxSide = distance < HoverNearRadius ? HoverNearHorizontal : HoverMaxHorizontal;
@@ -1094,7 +1293,7 @@ namespace MechJebTweaks.Landing
             if (now >= _nextFinalLogUT)
             {
                 _nextFinalLogUT = now + 2;
-                Log.Info($"landing autopilot: final: {(_hoverState == HoverState.Holding ? "hover" : "down")}, {h:F1} m up, vs {vs:F2} (wanted {wantedVs:F2}), " +
+                Log.Info($"landing autopilot: final: {(_hoverState == HoverState.Descending ? "down" : "hover")}, {h:F1} m up, vs {vs:F2} (wanted {wantedVs:F2}), " +
                          $"horizontal {horizontal.magnitude:F2} m/s, target {distance:F1} m away, throttle {command:F3}, " +
                          $"RCS {_rcsCommand.Value.x:F2}/{_rcsCommand.Value.y:F2}/{_rcsCommand.Value.z:F2}");
             }
@@ -1108,8 +1307,9 @@ namespace MechJebTweaks.Landing
 
         // ---------------------------------------------------------------- air-breathers in the final
 
-        /// <summary>None: not tried yet; Tried: no air-breathers aboard; Backup: the rockets are back for good.</summary>
-        private enum AirState { None, Tried, Spooling, Carrying, Backup }
+        /// <summary>None: not tried yet; Tried: no air-breathers aboard; Backup: the rockets are back for good; Alone: an engine of the atmosphere part is dead and
+        /// nothing can take over (one group for both parts, no propellant for the rockets): its whole ones go on.</summary>
+        private enum AirState { None, Tried, Spooling, Carrying, Backup, Alone }
 
         private string PhaseLabel => Current == Step.Final ? "final" : "entry";
 
@@ -1117,18 +1317,20 @@ namespace MechJebTweaks.Landing
         /// The engines of the atmosphere part (air) or those of the vacuum part it takes over from: the player's choice
         /// in the profile (decision 3), else the engines along the axis burning intake air or not, in their current mode.
         /// </summary>
-        private List<ModuleEngines> Engines(bool air)
+        internal static List<ModuleEngines> Engines(Vessel vessel, bool air)
         {
             if (LandingEngines.Chosen)
-                return LandingEngines.Engines(Vessel, air);
+                return LandingEngines.Engines(vessel, air);
             var list = new List<ModuleEngines>();
-            Vector3d nose = Vessel.ReferenceTransform.up;
-            foreach (Part part in Vessel.parts)
+            Vector3d nose = vessel.ReferenceTransform.up;
+            foreach (Part part in vessel.parts)
                 foreach (ModuleEngines engine in part.FindModulesImplementing<ModuleEngines>())
                     if (engine.isEnabled && LandingCheck.BurnsAir(engine) == air && Vector3d.Dot(LandingCheck.ThrustDirection(engine), nose) >= 0.5)
                         list.Add(engine);
             return list;
         }
+
+        private List<ModuleEngines> Engines(bool air) => Engines(Vessel, air);
 
         /// <summary>
         /// Lights the air-breathers (decision 6: they brake first; KSPIE nozzles spool some 10 s): low in the entry, or at
@@ -1155,6 +1357,10 @@ namespace MechJebTweaks.Landing
                     engine.Activate();
                     lit++;
                 }
+            _airLit.Clear();
+            foreach (ModuleEngines engine in air)
+                if (!_airLit.Exists(l => l.Part == engine.part))
+                    _airLit.Add(new LitPart { Part = engine.part, Title = engine.part.partInfo?.title ?? engine.part.name });
             _airState = AirState.Spooling;
             _airSince = now;
             _flameoutSince = double.NaN;
@@ -1168,7 +1374,7 @@ namespace MechJebTweaks.Landing
         /// The player's rule (2026-10-21): once the air-breathers have run AirMinRun s without a flameout and give at least
         /// the thrust the rockets gave when they were lit, the rockets go off for good — no switching back and forth, and
         /// their propellant (an empty KSPIE engine locks the throttle of the whole vessel, CLAUDE.md #13) is kept. Only a
-        /// flameout brings them back, with all the air-breathers off (one dead in a symmetric group pushes the vessel
+        /// dead engine — a flameout, a breakdown, a part gone — brings them back, with all the air-breathers off (one dead in a symmetric group pushes the vessel
         /// round, decision 6), and only those that still have propellant.
         /// </summary>
         private void UpdateAirEngines(double now, double command, double vs, double vDes)
@@ -1176,7 +1382,13 @@ namespace MechJebTweaks.Landing
             if (_airState != AirState.Spooling && _airState != AirState.Carrying)
                 return;
             List<ModuleEngines> air = Engines(true);
-            ModuleEngines dead = now - _airSince < FlameoutGrace ? null : air.Find(e => e.flameout || !e.EngineIgnited);
+            string dead = Broken();
+            if (dead == null && now - _airSince >= FlameoutGrace)
+            {
+                ModuleEngines out_ = air.Find(e => e.flameout || !e.EngineIgnited);
+                if (out_ != null)
+                    dead = $"{out_.part.partInfo.title}: {(out_.EngineIgnited ? "flameout" : "not ignited")}";
+            }
             if (dead == null)
                 _flameoutSince = double.NaN;
             else
@@ -1187,14 +1399,15 @@ namespace MechJebTweaks.Landing
                     return;
                 if (_airState == AirState.Spooling)
                     _rocketsOff.Clear();
-                RelightRockets($"an engine of the {AtmoLabel} flamed out ({dead.part.partInfo.title}: {(dead.EngineIgnited ? "flameout" : "not ignited")}, " +
-                               $"{now - _airSince:F1} s after the lighting, Mach {Vessel.mach:F1})", true);
+                bool back = RelightRockets($"an engine of the {AtmoLabel} is dead ({dead}, {now - _airSince:F1} s after the lighting, Mach {Vessel.mach:F1})", true);
+                Status = Localizer.Format(back ? "#LOC_MJTweaks_LA_AirDead" : "#LOC_MJTweaks_LA_AirDeadAlone");
+                ScreenMessages.PostScreenMessage(Status, 10f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
             if (_airState == AirState.Carrying)
                 return;
             double airThrust = air.Sum(e => (double)e.finalThrust);
-            if (now - _airSince < AirMinRun || airThrust < _rocketThrustAtLight)
+            if (!(airThrust > 0) || now - _airSince < AirMinRun || airThrust < _rocketThrustAtLight)
                 return;
             foreach (ModuleEngines engine in Engines(false))
                 if (engine.EngineIgnited && engine.allowShutdown)
@@ -1207,8 +1420,35 @@ namespace MechJebTweaks.Landing
                      $"after {now - _airSince:F0} s) at {Vessel.altitude / 1000:F1} km, {VacuumLabel} ×{_rocketsOff.Count} off for good");
         }
 
-        /// <summary>The atmosphere part is running (lit by us, not flamed out).</summary>
-        private bool AirRunning => _airState == AirState.Spooling || _airState == AirState.Carrying;
+        /// <summary>The atmosphere part is running (lit by us, not flamed out, at least one of its engines whole).</summary>
+        private bool AirRunning => (_airState == AirState.Spooling || _airState == AirState.Carrying || _airState == AirState.Alone) && _airLit.Exists(l => Fault(l) == null);
+
+        /// <summary>A part of the atmosphere part as it was lit.</summary>
+        private struct LitPart
+        {
+            public Part Part;
+            public string Title;
+        }
+
+        private readonly List<LitPart> _airLit = new List<LitPart>();
+
+        /// <summary>
+        /// The first engine lit that is no more: its part gone (an explosion, a stage), or broken — Kerbalism's engine failures switch the module off (isEnabled), so the list of the
+        /// engines of now does not have it. An engine of two modes has the other mode's module on. Null — all are whole.
+        /// </summary>
+        private string Broken()
+        {
+            foreach (LitPart lit in _airLit)
+            {
+                string fault = Fault(lit);
+                if (fault != null)
+                    return $"{lit.Title}: {fault}";
+            }
+            return null;
+        }
+
+        private string Fault(LitPart lit) =>
+            lit.Part == null || lit.Part.vessel != Vessel ? "gone" : lit.Part.FindModulesImplementing<ModuleEngines>().Exists(e => e.isEnabled) ? null : "broken";
 
         /// <summary>
         /// The atmosphere part runs and burns intake air: the idle throttle (KSPIE nozzles left at 0 spin down) and the
@@ -1216,21 +1456,44 @@ namespace MechJebTweaks.Landing
         /// </summary>
         private bool AirIdle => AirRunning && _airBreathing;
 
+        /// <summary>
+        /// Never below this from the entry to the ground: the air-breathers' idle, or the idle that saves ignitions (<see cref="IgnitionSaver.HoldIdle(Vessel, out int)"/>:
+        /// Kerbalism counts every lighting, and past the passport the engine may not start). A descent lights its engines for the target, lets go and needs them again near
+        /// the ground: Duna, 2026-12-25, over the target at 11 km, throttle 0, and the engine did not come back.
+        /// </summary>
+        private double LeastThrottle()
+        {
+            bool hold = IgnitionSaver.HoldIdle(Vessel, out int left);
+            if (hold && !_idleHeld)
+                Log.Info($"landing autopilot: {PhaseLabel}: engines lit, not below {IgnitionSaver.Idle:P1} of the throttle to the ground (ignitions left {left})");
+            _idleHeld |= hold;
+            return Math.Max(AirIdle ? AirIdleThrottle : 0, hold ? IgnitionSaver.Idle : 0);
+        }
+
         private static string AtmoLabel => LandingEngines.Chosen ? "atmosphere part" : "air-breathers";
         private static string VacuumLabel => LandingEngines.Chosen ? "vacuum part" : "rockets";
 
         /// <summary>
-        /// The rockets back on (only after a flameout). On a flameout the air-breathers go off too, all of them: one dead
-        /// in a symmetric group pushes the vessel round (decision 6). A rocket out of propellant stays off: lit, an empty
-        /// KSPIE engine locks the throttle at 0 (CLAUDE.md #13).
+        /// The rockets back on. After a dead engine (<paramref name="airOff"/>) the air-breathers go off too, all of them: one dead
+        /// in a symmetric group pushes the vessel round (decision 6) — but only if a rocket burns instead: with none (the same group chosen for
+        /// both parts, no propellant) the whole ones are all the vessel has. A rocket out of propellant stays off: lit, an empty
+        /// KSPIE engine locks the throttle at 0 (CLAUDE.md #13). False — nothing took over.
         /// </summary>
-        private void RelightRockets(string why, bool airOff = false)
+        private bool RelightRockets(string why, bool airOff = false)
         {
             if (_rocketsOff.Count == 0)
                 _rocketsOff.AddRange(Engines(false).Where(e => !e.EngineIgnited));
             foreach (ModuleEngines engine in _rocketsOff)
-                if (engine != null && !engine.EngineIgnited && !OutOfPropellant(engine))
+                if (engine != null && engine.isEnabled && !engine.EngineIgnited && !OutOfPropellant(engine))
                     engine.Activate();
+            if (airOff && !Engines(false).Exists(e => e.isEnabled && e.EngineIgnited && !OutOfPropellant(e)))
+            {
+                Log.Warning($"landing autopilot: {PhaseLabel}: no engine of the {VacuumLabel} to take over, the whole ones of the {AtmoLabel} go on: {why}");
+                _rocketsOff.Clear();
+                _airState = AirState.Alone;
+                _weakSince = double.NaN;
+                return false;
+            }
             int airStopped = 0;
             if (airOff)
                 foreach (ModuleEngines engine in Engines(true))
@@ -1242,6 +1505,8 @@ namespace MechJebTweaks.Landing
             Log.Info($"landing autopilot: {PhaseLabel}: {VacuumLabel} ×{_rocketsOff.Count} back on{(airOff ? $", {AtmoLabel} ×{airStopped} off" : "")}: {why}");
             _rocketsOff.Clear();
             _airState = AirState.Backup;
+            _weakSince = double.NaN;   // they need a moment to come up
+            return true;
         }
 
         /// <summary>An engine whose propellants (with mass) are below EmptyShare of their tanks.</summary>
@@ -1263,25 +1528,46 @@ namespace MechJebTweaks.Landing
             return least;
         }
 
+        private static readonly Dictionary<Type, bool> KspieEngines = new Dictionary<Type, bool>();
+        private static Vessel _emptyOf;
+        private static float _emptyUntil;
+        private static string _empty;
+
         /// <summary>
         /// A KSP Interstellar Extended engine (InterstellarEngineController and its kin) with its propellant almost gone:
-        /// on empty it locks the throttle of the whole vessel at 0, lit or not (CLAUDE.md #13). Its title, or null.
+        /// on empty it locks the throttle of the whole vessel at 0, lit or not (CLAUDE.md #13). Its title, or null. Found once a second: the window asks several times a frame, and
+        /// a walk over every module and its base types of a vessel of 400 parts cost it a third of the frames.
         /// </summary>
         public static string EmptyKspieEngine(Vessel vessel)
         {
+            if (_emptyOf == vessel && Time.realtimeSinceStartup < _emptyUntil)
+                return _empty;
+            _emptyOf = vessel;
+            _emptyUntil = Time.realtimeSinceStartup + 1;
+            _empty = null;
             foreach (Part part in vessel.parts)
             {
                 bool kspie = false;
                 foreach (PartModule module in part.Modules)
-                    for (Type t = module.GetType(); t != null && !kspie; t = t.BaseType)
-                        kspie = t.Name == "InterstellarEngineController";
+                    kspie |= IsKspieEngine(module.GetType());
                 if (!kspie)
                     continue;
                 foreach (ModuleEngines engine in part.FindModulesImplementing<ModuleEngines>())
                     if (engine.isEnabled && !LandingCheck.BurnsAir(engine) && PropellantShare(engine) < KspieLowShare)
-                        return part.partInfo?.title ?? part.name;
+                        return _empty = part.partInfo.title;
             }
             return null;
+        }
+
+        private static bool IsKspieEngine(Type type)
+        {
+            if (KspieEngines.TryGetValue(type, out bool known))
+                return known;
+            bool kspie = false;
+            for (Type t = type; t != null && !kspie; t = t.BaseType)
+                kspie = t.Name == "InterstellarEngineController";
+            KspieEngines[type] = kspie;
+            return kspie;
         }
 
         private void Touchdown()
@@ -1303,17 +1589,18 @@ namespace MechJebTweaks.Landing
             Enabled = false;
         }
 
+        /// <summary>The autopilot has the throttle: MechJeb's thrust limiters do not count (<see cref="LimitersPatch"/>).</summary>
+        internal bool LeadsThrottle => _throttleTaken;
+
         private void TakeThrottle()
         {
             if (_throttleTaken)
                 return;
             MechJebModuleThrustController thrust = Core.Thrust;
-            _limiters = new[] { thrust.LimitAcceleration, thrust.LimitDynamicPressure, thrust.LimitThrottle, thrust.LimitToTerminalVelocity, thrust.LimitToPreventOverheats };
-            // The ascent's limiters would hold the braking back (2026-10-18: the acceleration limit cut the throttle to 0.235).
-            thrust.LimitAcceleration = thrust.LimitDynamicPressure = thrust.LimitThrottle = thrust.LimitToTerminalVelocity = thrust.LimitToPreventOverheats = false;
             thrust.Users.Add(this);
             thrust.TargetThrottle = 0;
             _throttleTaken = true;
+            _idleHeld = false;
         }
 
         private void ReleaseThrottle()
@@ -1324,17 +1611,13 @@ namespace MechJebTweaks.Landing
                 MechJebModuleThrustController thrust = Core.Thrust;
                 thrust.ThrustOff();
                 thrust.Users.Remove(this);
-                thrust.LimitAcceleration = _limiters[0];
-                thrust.LimitDynamicPressure = _limiters[1];
-                thrust.LimitThrottle = _limiters[2];
-                thrust.LimitToTerminalVelocity = _limiters[3];
-                thrust.LimitToPreventOverheats = _limiters[4];
                 _throttleTaken = false;
             }
             if (_rcsTaken && Vessel != null)
             {
                 Vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, _oldRcs);
                 _rcsTaken = false;
+                RcsOffForEntry = false;
             }
         }
 
@@ -1354,6 +1637,17 @@ namespace MechJebTweaks.Landing
             Failed = false;
             Users.Clear();
             Enabled = false;
+        }
+
+        /// <summary>The engines cannot hold the vessel (propellant gone, or too weak): to the player, in red and on the screen.</summary>
+        private void GiveUp()
+        {
+            ReleaseThrottle();
+            ReleaseAttitude();
+            SasOn(VesselAutopilot.AutopilotMode.Retrograde);
+            string text = Localizer.Format("#LOC_MJTweaks_LA_ErrWeak");
+            ScreenMessages.PostScreenMessage(text, 10f, ScreenMessageStyle.UPPER_CENTER);
+            Stop(text, true);
         }
 
         /// <summary>
@@ -1435,14 +1729,16 @@ namespace MechJebTweaks.Landing
         }
 
         /// <summary>Time for the track to come round over the same ground point, s (the orbit against the body's turn).</summary>
-        private static double GroundPeriod(Orbit orbit)
+        private static double GroundPeriod(Orbit orbit) => GroundPeriod(orbit, orbit.period);
+
+        private static double GroundPeriod(Orbit orbit, double period)
         {
             CelestialBody body = orbit.referenceBody;
-            double n = 2 * Math.PI / orbit.period;
+            double n = 2 * Math.PI / period;
             double turn = body.rotates && body.rotationPeriod > 0 ? 2 * Math.PI / body.rotationPeriod : 0;
             double prograde = orbit.inclination <= 90 ? 1 : -1;
             double relative = Math.Abs(n - prograde * turn);
-            return relative > 1e-9 ? 2 * Math.PI / relative : orbit.period;
+            return relative > 1e-9 ? 2 * Math.PI / relative : period;
         }
 
         private static string OrbitText(Orbit o) => $"{o.PeA / 1000:F1} x {o.ApA / 1000:F1} km, inc {o.inclination:F2}°";

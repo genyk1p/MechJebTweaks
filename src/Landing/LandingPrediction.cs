@@ -24,6 +24,10 @@ namespace MechJebTweaks.Landing
             public bool HasTarget;
             public string TargetName;
             public double TargetLatitude, TargetLongitude, TargetAltitude;
+            /// <summary>The target is a vessel: the point is this far short of it, m (0 — the target itself).</summary>
+            public double BesideMetres;
+            /// <summary>That vessel, or null.</summary>
+            public Vessel Beside;
             public double MissDown, MissCross, MissDistance;
 
             /// <summary>The same fall with the planned braking (<see cref="BrakePlan"/>), or null when the plan is off.</summary>
@@ -157,19 +161,148 @@ namespace MechJebTweaks.Landing
             return _table;
         }
 
-        /// <summary>MechJeb's position target (a point on the map, a landing site) or a target vessel on the same body.</summary>
+        /// <summary>ТП-К26: beside a target vessel, not on it: half of both vessels' sizes and this, m.</summary>
+        private const double BesideMargin = 50;
+        /// <summary>The way the vessel comes from is known while it flies faster than this over the ground, m/s; a turn of it by less than BesideTurn degrees leaves the point where it is.</summary>
+        private const double BesideMinSpeed = 300, BesideTurn = 5;
+        private static Vessel _besideOf, _besideTarget;
+        private static double _besideHeading, _besideLat, _besideLon, _besideMetres;
+
+        /// <summary>The point beside a landed vessel, on the side the lander comes from.</summary>
+        private static void Beside(Vessel vessel, Vessel other, Snapshot snap)
+        {
+            CelestialBody body = other.mainBody;
+            Vector3d up = body.GetSurfaceNVector(other.latitude, other.longitude);
+            Vector3d normal = Vector3d.Cross(vessel.CoMD - body.position, vessel.srf_velocity);
+            Vector3d along = Vector3d.Cross(normal, up);   // the way over the ground at the target
+            bool known = _besideOf == vessel && _besideTarget == other
+                && Geo.Distance(body, other.latitude, other.longitude, _besideLat, _besideLon) < 2 * _besideMetres;
+            if (along.magnitude > 1e-6 && (vessel.srf_velocity.magnitude > BesideMinSpeed || !known))
+            {
+                double heading = Geo.Heading(body, other.latitude, other.longitude, along.normalized);
+                if (!known || Math.Abs(Mathf.DeltaAngle((float)heading, (float)_besideHeading)) > BesideTurn)
+                {
+                    _besideOf = vessel;
+                    _besideTarget = other;
+                    _besideHeading = heading;
+                    _besideMetres = Clearance(vessel, other);
+                    Vector3d point = PlanePlanner.Rotate(up, Vector3d.Cross(up, along).normalized, -_besideMetres / body.Radius);
+                    Vector3d world = body.position + point * body.Radius;
+                    _besideLat = body.GetLatitude(world);
+                    _besideLon = body.GetLongitude(world);
+                    Log.Info($"landing target: {_besideMetres:F0} m short of {other.vesselName} (coming at {heading:F0}°): {_besideLat:F5}°, {_besideLon:F5}°");
+                    known = true;
+                }
+            }
+            snap.TargetLatitude = known ? _besideLat : other.latitude;
+            snap.TargetLongitude = known ? _besideLon : other.longitude;
+            snap.BesideMetres = known ? _besideMetres : 0;
+            snap.Beside = other;
+        }
+
+        /// <summary>How far apart the middles of two vessels must stay, m.</summary>
+        internal static double Clearance(Vessel vessel, Vessel other) => Math.Round(HalfSize(vessel) + HalfSize(other) + BesideMargin);
+
+        /// <summary>The furthest part from the middle of the vessel, m (of an unloaded one by its snapshot).</summary>
+        private static double HalfSize(Vessel vessel)
+        {
+            var points = new List<Vector3>();
+            if (vessel.loaded)
+                foreach (Part part in vessel.parts)
+                    points.Add(part.transform.position);
+            else if (vessel.protoVessel != null)
+                foreach (ProtoPartSnapshot part in vessel.protoVessel.protoPartSnapshots)
+                    points.Add(part.position);
+            if (points.Count == 0)
+                return 0;
+            var box = new Bounds(points[0], Vector3.zero);
+            foreach (Vector3 point in points)
+                box.Encapsulate(point);
+            return box.extents.magnitude;
+        }
+
+        /// <summary>
+        /// Where the autopilot is going (ТП-К54): the point it was started for, until it ends. MechJeb's target may be changed or dropped on the way
+        /// (the player looks at the distance to a vessel in orbit): an entry without a target had no final and handed the vessel over at a kilometre a second.
+        /// </summary>
+        private static Vessel _goalOf, _goalBeside;
+        private static CelestialBody _goalBody;
+        private static double _goalLat, _goalLon, _goalBesideMetres;
+        private static string _goalName;
+
+        /// <summary>The autopilot starts: the target of now is its goal till <see cref="LetGoal"/>. False — there is none.</summary>
+        internal static bool HoldGoal(Vessel vessel)
+        {
+            LetGoal();
+            var snap = new Snapshot { Vessel = vessel, Body = vessel.mainBody };
+            ReadLive(vessel, snap);
+            if (!snap.HasTarget)
+                return false;
+            _goalOf = vessel;
+            _goalBody = vessel.mainBody;
+            _goalBeside = snap.Beside;
+            _goalBesideMetres = snap.BesideMetres;
+            _goalLat = snap.TargetLatitude;
+            _goalLon = snap.TargetLongitude;
+            _goalName = snap.TargetName;
+            return true;
+        }
+
+        internal static void LetGoal() => _goalOf = _goalBeside = null;
+
+        /// <summary>The autopilot leads this vessel to its goal, and MechJeb's target is another one now, or none.</summary>
+        internal static bool GoalLeft(Vessel vessel)
+        {
+            if (_goalOf == null || _goalOf != vessel)
+                return false;
+            // not by ReadLive: it would count the point beside another vessel over that of the goal, both of them every frame
+            MechJebModuleTargetController target = vessel.GetMasterMechJeb()?.Target;
+            if (target == null || !target.PositionTargetExists)
+                return true;
+            if (target.Target is Vessel other)
+                return other != _goalBeside;
+            return _goalBeside != null || target.targetBody != _goalBody
+                || Math.Abs(target.targetLatitude - _goalLat) > 1e-6 || Math.Abs(target.targetLongitude - _goalLon) > 1e-6;
+        }
+
+        /// <summary>Where to land: the goal of the autopilot while it leads this vessel, else MechJeb's target of now.</summary>
         internal static void ReadTarget(Vessel vessel, Snapshot snap)
+        {
+            if (_goalOf == null || _goalOf != vessel || _goalBody != vessel.mainBody)
+            {
+                ReadLive(vessel, snap);
+                return;
+            }
+            snap.TargetName = _goalName;
+            if (_goalBeside != null && _goalBeside.mainBody == vessel.mainBody && _goalBeside.LandedOrSplashed)
+            {
+                Beside(vessel, _goalBeside, snap);
+                _goalLat = snap.TargetLatitude;   // it may go away: the place stays
+                _goalLon = snap.TargetLongitude;
+                _goalBesideMetres = snap.BesideMetres;
+            }
+            else
+            {
+                snap.TargetLatitude = _goalLat;
+                snap.TargetLongitude = _goalLon;
+                snap.BesideMetres = _goalBesideMetres;
+            }
+            snap.HasTarget = true;
+            snap.TargetAltitude = Math.Max(0, vessel.mainBody.TerrainAltitude(snap.TargetLatitude, snap.TargetLongitude));
+        }
+
+        /// <summary>MechJeb's position target (a point on the map, a landing site) or the place beside a target vessel standing on the same body.</summary>
+        private static void ReadLive(Vessel vessel, Snapshot snap)
         {
             MechJebModuleTargetController target = vessel.GetMasterMechJeb()?.Target;
             if (target == null || !target.PositionTargetExists)
                 return;
             if (target.Target is Vessel other)
             {
-                if (other.mainBody != vessel.mainBody)
+                if (other.mainBody != vessel.mainBody || !other.LandedOrSplashed)
                     return;
                 snap.TargetName = other.vesselName;
-                snap.TargetLatitude = other.latitude;
-                snap.TargetLongitude = other.longitude;
+                Beside(vessel, other, snap);
             }
             else
             {

@@ -50,7 +50,7 @@ namespace MechJebTweaks.Landing
                     return;
                 MechJebCore core = _core(__instance);
                 Vessel vessel = core?.vessel;
-                if (vessel == null || vessel.packed || !core.Node.Autowarp || TimeWarp.CurrentRateIndex > 0)
+                if (vessel == null || vessel.packed || !PhysicsWarp.ExecutorForUs.Autowarp(core) || TimeWarp.CurrentRateIndex > 0)
                     return;
 
                 double turnRate = vessel.angularVelocity.magnitude;

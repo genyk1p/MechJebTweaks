@@ -71,7 +71,7 @@ namespace MechJebTweaks.PhysicsWarp
                 case MechJebModuleNodeExecutor.States.WARPALIGN:
                     wanted = off > Settings.AutoPhysicsWarpAimAngle + (_turnWarp ? 0 : Settings.AutoPhysicsWarpHysteresis);
                     _turnWarp = wanted;
-                    if (!AutoPhysicsWarp.On && !wanted && core.Node.Autowarp)
+                    if (!AutoPhysicsWarp.On && !wanted && ExecutorForUs.Autowarp(core))
                         AutoPhysicsWarp.DropPhysicsWarp();
                     break;
                 case MechJebModuleNodeExecutor.States.BURN:

@@ -170,7 +170,7 @@ namespace MechJebTweaks.Landing
 
         private void Thrust(IList<Part> parts, Vector3d nose, CelestialBody body, double fullMass, double emptyMass)
         {
-            double rocket = 0, rocketAlong = 0, air = 0;
+            double rocket = 0, rocketAlong = 0, vacuumAlong = 0, air = 0;
             int airEngines = 0;
             foreach (Part part in parts)
             {
@@ -185,13 +185,16 @@ namespace MechJebTweaks.Landing
                         airEngines++;
                         continue;
                     }
+                    double along = Vector3d.Dot(ThrustDirection(engine), nose);
+                    vacuumAlong += thrust * along;
+                    thrust *= SurfaceShare(engine, body);
                     rocket += thrust;
-                    rocketAlong += thrust * Vector3d.Dot(ThrustDirection(engine), nose);
+                    rocketAlong += thrust * along;
                 }
             }
 
             double g = body.gravParameter / (body.Radius * body.Radius);
-            if (rocket <= 0)
+            if (vacuumAlong <= 0 && rocket <= 0)
             {
                 Add(CheckVerdict.Bad, Localizer.Format("#LOC_MJTweaks_LC_NoRocket"));
             }
@@ -204,11 +207,23 @@ namespace MechJebTweaks.Landing
                 if (twrFull < 1)
                     text += " " + Localizer.Format("#LOC_MJTweaks_LC_TwrLow");
                 Add(verdict, text);
+                double lost = vacuumAlong > 0 ? 1 - rocketAlong / vacuumAlong : 0;
+                if (lost > 0.2)
+                    Add(CheckVerdict.Info, Localizer.Format("#LOC_MJTweaks_LC_AirTakes", (100 * lost).ToString("F0")));
                 if (rocketAlong < 0.95 * rocket)
                     Add(CheckVerdict.Warning, Localizer.Format("#LOC_MJTweaks_LC_ThrustAngle", (100 * (1 - rocketAlong / rocket)).ToString("F0")));
             }
             if (airEngines > 0)
                 Add(CheckVerdict.Info, Localizer.Format("#LOC_MJTweaks_LC_AirEngines", airEngines, air.ToString("F0")));
+        }
+
+        /// <summary>The share of its thrust in vacuum an engine gives at sea level of the body: the thrust goes with the Isp (a «Poodle» at Kerbin a quarter, a «Mainsail» at Eve none).</summary>
+        internal static double SurfaceShare(ModuleEngines engine, CelestialBody body)
+        {
+            if (!body.atmosphere || engine.atmosphereCurve == null)
+                return 1;
+            double vacuum = engine.atmosphereCurve.Evaluate(0f), surface = engine.atmosphereCurve.Evaluate((float)body.atmPressureASL);
+            return vacuum > 0 ? Math.Max(0, Math.Min(1, surface / vacuum)) : 1;
         }
 
         /// <summary>An air-breather in its current mode (burns intake air).</summary>

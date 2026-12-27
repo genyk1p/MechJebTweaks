@@ -94,6 +94,8 @@ namespace MechJebTweaks.PhysicsWarp
                 return;
             if (TimeWarp.WarpMode == TimeWarp.Modes.HIGH && TimeWarp.CurrentRateIndex > 0)
                 return;
+            if (wanted && WarpGuard.WarpHold.On)
+                return;   // an event has stopped time: the player speeds it up
             if (wanted && !vessel.packed)
             {
                 int index = RateIndex(Rate);
@@ -105,9 +107,25 @@ namespace MechJebTweaks.PhysicsWarp
                     core.Warp.MinimumWarp();
                 TimeWarp.fetch.Mode = TimeWarp.Modes.LOW;
                 TimeWarp.SetRate(index, false, false);
+                _ours = true;
             }
-            else if (TimeWarp.CurrentRateIndex > 0)
-                TimeWarp.SetRate(0, true);
+            else
+            {
+                _ours = false;
+                if (TimeWarp.CurrentRateIndex > 0)
+                    TimeWarp.SetRate(0, true);
+            }
+        }
+
+        /// <summary>The physics warp that is on was set by <see cref="Apply"/>.</summary>
+        private static bool _ours;
+
+        /// <summary>Back to 1x if the physics warp that is on is ours: an autopilot stops.</summary>
+        public static void DropOurs()
+        {
+            if (_ours)
+                DropPhysicsWarp();
+            _ours = false;
         }
 
         /// <summary>Back to 1x if physics warp (anyone's, also the player's) is on.</summary>
@@ -132,6 +150,7 @@ namespace MechJebTweaks.PhysicsWarp
         {
             try
             {
+                WarpGuard.WarpHold.Draw();
                 if (_labels == null)
                 {
                     _labels = new string[Rates.Length];

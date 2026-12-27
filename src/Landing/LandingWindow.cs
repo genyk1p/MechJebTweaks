@@ -42,16 +42,45 @@ namespace MechJebTweaks.Landing
         public override void OnStart(PartModule.StartState state)
         {
             base.OnStart(state);
-            if (HighLogic.LoadedSceneIsFlight)
+            if (!HighLogic.LoadedSceneIsFlight)
+                return;
+            Core.StartCoroutine(RestoreTarget());
+            GameEvents.onVesselSwitching.Add(OnSwitching);
+            GameEvents.onVesselChange.Add(OnVesselChange);
+        }
+
+        public override void OnDestroy()
+        {
+            GameEvents.onVesselSwitching.Remove(OnSwitching);
+            GameEvents.onVesselChange.Remove(OnVesselChange);
+            base.OnDestroy();
+        }
+
+        /// <summary>The player leaves this vessel for one nearby or for a kerbal outside: the game and MechJeb lose a point target then. Kept here, and not written over in a save
+        /// until it is back.</summary>
+        private void OnSwitching(Vessel from, Vessel to)
+        {
+            if (from == null || from != Vessel || to == from || !_targetRestored)
+                return;
+            Remember();
+            _targetRestored = false;
+        }
+
+        private void OnVesselChange(Vessel vessel)
+        {
+            if (vessel != null && vessel == Vessel && !_targetRestored)
                 Core.StartCoroutine(RestoreTarget());
         }
 
-        /// <summary>The saved point back as MechJeb's target, once the game has put the vessel's own target back.</summary>
+        /// <summary>The point kept back as MechJeb's target (after a load, after a switch of vessels), once the game has put the vessel's own target back.</summary>
         private IEnumerator RestoreTarget()
         {
             for (int i = 0; i < 100 && !FlightGlobals.ready; i++)
                 yield return new WaitForSeconds(0.1f);
             yield return new WaitForSeconds(1f);
+            // loaded beside the active vessel (a kerbal outside at the load): the game empties the target of a vessel the player comes to, so it is put back then (OnVesselChange)
+            if (Vessel == null || !Vessel.isActiveVessel)
+                yield break;
             _targetRestored = true;
             Vessel vessel = Vessel;
             if (vessel == null || vessel.GetMasterMechJeb() != Core || string.IsNullOrEmpty(targetBody) ||
@@ -64,19 +93,24 @@ namespace MechJebTweaks.Landing
         public override void OnSave(ConfigNode local, ConfigNode type, ConfigNode global)
         {
             // Before the restore the target is not the player's yet: keep what was loaded.
-            MechJebModuleTargetController target = Core?.Target;
-            if (_targetRestored && target != null)
-            {
-                if (target.PositionTargetExists && !(target.Target is Vessel) && target.targetBody != null)
-                {
-                    targetBody = target.targetBody.bodyName;
-                    targetLatitude = target.targetLatitude;
-                    targetLongitude = target.targetLongitude;
-                }
-                else if (target.Target == null)
-                    targetBody = string.Empty;
-            }
+            if (_targetRestored)
+                Remember();
             base.OnSave(local, type, global);
+        }
+
+        private void Remember()
+        {
+            MechJebModuleTargetController target = Core?.Target;
+            if (target == null)
+                return;
+            if (target.PositionTargetExists && !(target.Target is Vessel) && target.targetBody != null)
+            {
+                targetBody = target.targetBody.bodyName;
+                targetLatitude = target.targetLatitude;
+                targetLongitude = target.targetLongitude;
+            }
+            else if (target.Target == null)
+                targetBody = string.Empty;
         }
 
         public override string GetName() => Localizer.Format("#LOC_MJTweaks_LD_Title");
@@ -201,30 +235,30 @@ namespace MechJebTweaks.Landing
             {
                 DeorbitSettings.Load();
                 GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Entry", (DeorbitSettings.EntryAltitudeFor(body) / 1000).ToString("0.#")),
-                    DeorbitSettings.EntryAltitude, "km", 60f);
+                    DeorbitSettings.EntryAltitude.Typed(), "km", 60f);
                 GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Periapsis", (DeorbitSettings.PeriapsisFor(body) / 1000).ToString("0.#")),
-                    DeorbitSettings.Periapsis, "km", 60f);
-                GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Overshoot"), DeorbitSettings.Overshoot, "km", 60f);
-                GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Roll"), DeorbitSettings.Roll, "°", 60f);
+                    DeorbitSettings.Periapsis.Typed(), "km", 60f);
+                GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Overshoot"), DeorbitSettings.Overshoot.Typed(), "km", 60f);
+                GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_Roll"), DeorbitSettings.Roll.Typed(), "°", 60f);
                 DeorbitSettings.GuideEntry = GUILayout.Toggle(DeorbitSettings.GuideEntry,
                     Localizer.Format("#LOC_MJTweaks_LA_GuideEntry", (BrakePlan.Bottom.Val / 1000).ToString("0.#")));
                 if (DeorbitSettings.GuideEntry)
                 {
-                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_EntryOvershoot"), DeorbitSettings.EntryOvershoot, "km", 60f);
-                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HeatStart"), DeorbitSettings.HeatStart, "%", 60f);
-                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HeatFull"), DeorbitSettings.HeatFull, "%", 60f);
+                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_EntryOvershoot"), DeorbitSettings.EntryOvershoot.Typed(), "km", 60f);
+                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HeatStart"), DeorbitSettings.HeatStart.Typed(), "%", 60f);
+                    GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HeatFull"), DeorbitSettings.HeatFull.Typed(), "%", 60f);
                     DeorbitSettings.ShowAirStart(body);
                     double airStart = DeorbitSettings.AirStartFor(body);
                     GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_AirStart", body.displayName.LocalizeRemoveGender(),
                             airStart > 0 ? Localizer.Format("#LOC_MJTweaks_LA_AirStartKm", (airStart / 1000).ToString("0.#"),
                                 DeorbitSettings.AirStartMach.ToString("0.#")) : Localizer.Format("#LOC_MJTweaks_LA_AirStartFinal")),
-                        DeorbitSettings.AirStart, "km", 60f);
+                        DeorbitSettings.AirStart.Typed(), "km", 60f);
                     DeorbitSettings.GuideFinal = GUILayout.Toggle(DeorbitSettings.GuideFinal, Localizer.Format("#LOC_MJTweaks_LA_GuideFinal"));
                     if (DeorbitSettings.GuideFinal)
                     {
                         DeorbitSettings.Hover = GUILayout.Toggle(DeorbitSettings.Hover, Localizer.Format("#LOC_MJTweaks_LA_Hover"));
                         if (DeorbitSettings.Hover)
-                            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HoverHeight"), DeorbitSettings.HoverHeight, "m", 60f);
+                            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LA_HoverHeight"), DeorbitSettings.HoverHeight.Typed(), "m", 60f);
                     }
                 }
                 _showEngines = GUILayout.Toggle(_showEngines, Localizer.Format("#LOC_MJTweaks_LE_Toggle"));
@@ -236,7 +270,9 @@ namespace MechJebTweaks.Landing
                 string reason = LandingAutopilot.CannotStartReason(vessel);
                 if (reason != null)
                     GUILayout.Label(reason, _yellow);
-                else if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LA_Start")))
+                else if (DeorbitPlanner.EntryHopeless)
+                    GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LA_WarnWeak"), _yellow);
+                if (reason == null && GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LA_Start")))
                     autopilot.Start(this);
             }
             else if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LA_Stop")))
@@ -244,6 +280,10 @@ namespace MechJebTweaks.Landing
 
             if (!string.IsNullOrEmpty(autopilot.Status))
                 GUILayout.Label(autopilot.Status, autopilot.Failed ? _red : _wrap);
+            if (running)
+                WarpGuard.WarpHold.Draw();
+            if (running && LandingPrediction.GoalLeft(vessel))
+                GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LA_OldGoal"), _yellow);
             if (running && !double.IsNaN(autopilot.NextEventUT))
                 GuiUtils.SimpleLabel(Localizer.Format("#LOC_MJTweaks_LA_Next"),
                     GuiUtils.TimeToDHMS(Math.Max(0, autopilot.NextEventUT - Planetarium.GetUniversalTime())));
@@ -255,7 +295,7 @@ namespace MechJebTweaks.Landing
 
         private static bool _showProfiles, _showEngines;
         private static string _profileName = string.Empty;
-        private static List<string> _profiles;
+        private static List<LandingProfiles.Profile> _profiles;
         private static float _profilesUntil;
         private static CelestialBody _profilesBody;
 
@@ -276,18 +316,18 @@ namespace MechJebTweaks.Landing
             GUILayout.Label(Localizer.Format("#LOC_MJTweaks_LP_Profiles", bodyName));
             if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LP_Default")))
                 LandingProfiles.LoadDefault(body);
-            foreach (string name in _profiles)
+            foreach (LandingProfiles.Profile profile in _profiles)
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.Label(name, GUILayout.ExpandWidth(true));
+                GUILayout.Label(profile.Name, GUILayout.ExpandWidth(true));
                 if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LP_Load"), GUILayout.ExpandWidth(false)))
                 {
-                    LandingProfiles.Load(name);
-                    _profileName = name;
+                    LandingProfiles.Load(profile, body);
+                    _profileName = profile.Name;
                 }
                 if (GUILayout.Button(Localizer.Format("#LOC_MJTweaks_LP_Delete"), GUILayout.ExpandWidth(false)))
                 {
-                    LandingProfiles.Delete(name);
+                    LandingProfiles.Delete(profile, body);
                     _profiles = null;
                 }
                 GUILayout.EndHorizontal();
@@ -322,9 +362,9 @@ namespace MechJebTweaks.Landing
             BrakePlan.Enabled = GUILayout.Toggle(BrakePlan.Enabled, Localizer.Format("#LOC_MJTweaks_LD_Brake"));
             if (!BrakePlan.Enabled)
                 return;
-            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeFrom"), BrakePlan.Top, "km", 60f);
-            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeTo"), BrakePlan.Bottom, "km", 60f);
-            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeThrottle"), BrakePlan.Throttle, "%", 60f);
+            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeFrom"), BrakePlan.Top.Typed(), "km", 60f);
+            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeTo"), BrakePlan.Bottom.Typed(), "km", 60f);
+            GuiUtils.SimpleTextBox(Localizer.Format("#LOC_MJTweaks_LD_BrakeThrottle"), BrakePlan.Throttle.Typed(), "%", 60f);
             BrakePlan.SaveIfChanged();
 
             DescentSim.Result sim = snap.Braked;

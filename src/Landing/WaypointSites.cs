@@ -84,6 +84,9 @@ namespace MechJebTweaks.Landing
             {
                 if (w == null || string.IsNullOrEmpty(w.celestialName))
                     continue;
+                // the mark of a contract on a vessel of the player («expand the base»): 0°, 0° until the map is opened, and for one in orbit always
+                if (!w.isNavigatable)
+                    continue;
                 CelestialBody body = FlightGlobals.Bodies.Find(b => b.bodyName == w.celestialName);
                 if (body == null)
                     continue;

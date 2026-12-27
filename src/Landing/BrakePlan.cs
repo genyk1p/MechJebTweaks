@@ -154,8 +154,8 @@ namespace MechJebTweaks.Landing
         public static void Engines(IList<Part> parts, Vector3d nose, out double thrust, out double massFlow, out int count) =>
             Engines(parts, nose, Throttle.Val, out thrust, out massFlow, out count);
 
-        /// <summary>The same at a given throttle (the landing autopilot's entry braking).</summary>
-        public static void Engines(IList<Part> parts, Vector3d nose, double throttle, out double thrust, out double massFlow, out int count)
+        /// <summary>The same at a given throttle (the landing autopilot's entry braking); <paramref name="surface"/> — a body: the thrust they have at its sea level, not in vacuum.</summary>
+        public static void Engines(IList<Part> parts, Vector3d nose, double throttle, out double thrust, out double massFlow, out int count, CelestialBody surface = null)
         {
             thrust = massFlow = 0;
             count = 0;
@@ -175,7 +175,7 @@ namespace MechJebTweaks.Landing
                         continue;
                     double full = engine.maxThrust * engine.thrustPercentage / 100.0;
                     double isp = engine.atmosphereCurve != null ? engine.atmosphereCurve.Evaluate(0f) : 0;
-                    thrust += throttle * full * along;
+                    thrust += throttle * full * along * (surface != null ? LandingCheck.SurfaceShare(engine, surface) : 1);
                     if (isp > 0)
                         massFlow += throttle * full / (isp * PhysicsGlobals.GravitationalAcceleration);
                     count++;

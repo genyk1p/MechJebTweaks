@@ -74,14 +74,56 @@ namespace MechJebTweaks.Ascent
             return s;
         }
 
+        /// <summary>The values the player has changed in MechJeb's windows since <paramref name="put"/> went in: taken from <paramref name="live"/> into this set.</summary>
+        public void TakeChanges(RangeSettings put, RangeSettings live)
+        {
+            foreach (System.Reflection.FieldInfo field in typeof(RangeSettings).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public))
+            {
+                object was = field.GetValue(put), now = field.GetValue(live);
+                if (was is bool a && now is bool b)
+                {
+                    if (a != b)
+                        field.SetValue(this, b);
+                }
+                else if (was is EditableDoubleMult x && now is EditableDoubleMult y && System.Math.Abs(x.Val - y.Val) > 1e-6 * System.Math.Max(1e-3, System.Math.Abs(x.Val)))
+                    ((EditableDoubleMult)field.GetValue(this)).Val = y.Val;
+            }
+        }
+
         /// <summary>Puts these values into MechJeb's live settings (and switches this mod's overheat guard).</summary>
         public void Apply(MechJebCore core)
+        {
+            OverheatGuard.SetQuietly(PartOverheatGuard);
+            Put(core);
+            // MechJeb ties staging to the ascent autopilot only when it starts; mid-flight switch it here.
+            if (core.Ascent != null && core.Ascent.Enabled)
+            {
+                if (Autostage)
+                    core.Staging.Users.Add(core.Ascent);
+                else
+                    core.Staging.Users.Remove(core.Ascent);
+            }
+        }
+
+        /// <summary>MechJeb's own fields the values go into: a value set rewrites the text of the field, also one the player is typing.</summary>
+        public static EditableDoubleMult[] Fields(MechJebCore core)
+        {
+            MechJebModuleThrustController t = core.Thrust;
+            MechJebModuleAscentSettings a = core.AscentSettings;
+            return new[]
+            {
+                t.MaxDynamicPressure, t.MaxAcceleration, t.MaxThrottle, t.MinThrottle, t.ElectricThrottleLo, t.ElectricThrottleHi,
+                a.VerticalRoll, a.TurnRoll, a.RollAltitude, a.MaxAoA, a.AOALimitFadeoutPressure, a.CorrectiveSteeringGain
+            };
+        }
+
+        /// <summary>The values alone, with nothing switched: also for the moment MechJeb writes its files.</summary>
+        public void Put(MechJebCore core)
         {
             MechJebModuleThrustController t = core.Thrust;
             MechJebModuleAscentSettings a = core.AscentSettings;
 
             t.LimitToPreventOverheats = PreventEngineOverheats;
-            OverheatGuard.SetQuietly(PartOverheatGuard);
             t.LimitDynamicPressure = LimitQ;
             t.MaxDynamicPressure.Val = MaxQ.Val;
             t.LimitAcceleration = LimitAcceleration;
@@ -103,15 +145,7 @@ namespace MechJebTweaks.Ascent
             a.AOALimitFadeoutPressure.Val = AoAFadeout.Val;
             a.CorrectiveSteering = CorrectiveSteering;
             a.CorrectiveSteeringGain.Val = CorrectiveGain.Val;
-            a.Autostage = Autostage;
-            // MechJeb ties staging to the ascent autopilot only when it starts; mid-flight switch it here.
-            if (core.Ascent != null && core.Ascent.Enabled)
-            {
-                if (Autostage)
-                    core.Staging.Users.Add(core.Ascent);
-                else
-                    core.Staging.Users.Remove(core.Ascent);
-            }
+            a._autostage = Autostage;   // the property also switches the staging
         }
 
         public void Save(ConfigNode node)
