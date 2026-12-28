@@ -1,4 +1,4 @@
-MechJeb Tweaks 0.2.3
+MechJeb Tweaks 0.2.4
 
 Additions to MechJeb2 (MechJeb's own files are not modified):
 - warp guard: no on-rails warp while engines still give thrust;

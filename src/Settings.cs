@@ -25,6 +25,11 @@ namespace MechJebTweaks
 
         public static bool ShowMessages = true;
 
+        // ---- BURN_TIME ----
+
+        /// <summary>MechJeb's «Execute next node» counts the burn by the lit engines and the present mass, not by all engines of the stage without what will be dropped later.</summary>
+        public static bool BurnTimeEnabled = true;
+
         // ---- LANDING_WARP ----
 
         /// <summary>
@@ -418,6 +423,8 @@ namespace MechJebTweaks
                     warp.TryGetValue("GuardPhysicsWarp", ref GuardPhysicsWarp);
                     warp.TryGetValue("ShowMessages", ref ShowMessages);
                 }
+
+                root.GetNode("BURN_TIME")?.TryGetValue("Enabled", ref BurnTimeEnabled);
 
                 ConfigNode landing = root.GetNode("LANDING_WARP");
                 if (landing != null)

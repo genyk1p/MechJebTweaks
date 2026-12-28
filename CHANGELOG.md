@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 — 2026-12-28
+
+- «Execute next node» starts the burn in time: it is counted by the engines that are lit, with their thrust limiters, and by the mass the vessel has now. MechJeb counts it by all engines of the stage, lit or
+  not, and without what is to be dropped later: with two of five ion engines on and four satellites ahead, a burn of four hours began an hour and a half late. The windows of MechJeb show the same time.
+  When the propellant of the lit engines does not last, the rest goes by MechJeb's stages, as before. Switch on the engines you want before you press the button. Can be switched off in `Settings.cfg`
+  (`BURN_TIME`).
+- A burn that begins over a minute later than it should have is told of on the screen, with how late it is.
+
 ## 0.2.3 — 2026-12-27
 
 The landing autopilot was tuned on one vessel at Kerbin. Its braking works now by the body and the thrust it has:

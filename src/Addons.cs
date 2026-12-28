@@ -27,6 +27,11 @@ namespace MechJebTweaks
             else
                 Log.Info("thrust cap disabled in Settings.cfg");
 
+            if (Settings.BurnTimeEnabled)
+                BurnTime.BurnTimePatch.Apply();
+            else
+                Log.Info("burn time by the lit engines disabled in Settings.cfg");
+
             Landing.LimitersPatch.Apply();
             PhysicsWarp.ExecutorForUs.Apply();
             Ascent.OverheatGuard.Apply();

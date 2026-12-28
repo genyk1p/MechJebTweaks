@@ -114,6 +114,15 @@ MechJeb takes an engine's available thrust the way the game computes thrust: max
 
 For engines on parts with one of the listed modules only, the mod measures the thrust while the engine runs at full throttle (≥ 95%), and MechJeb then sees exactly that thrust at any throttle. It sets the thrust, not the fuel flow: at low throttle KSPIE raises the flow and lowers Isp, and a first version that capped only the flow left MechJeb at 102 kN — the landing came down 22 km short. In an atmosphere KSPIE takes its `pressureThreshold` (exit area × static pressure) off the vacuum thrust, and so does the mod. Before the first full-throttle run the part's passport thrust is a cap only. The engine's own value is changed only during MechJeb's calculation and restored right after. KSP.log: `thrust cap:`; the flight recorder adds `mjmax=` (MechJeb's available thrust). Node `THRUST_CAP` in `Settings.cfg`.
 
+### Start of a long burn ("Execute next node")
+
+MechJeb starts half of the burn time before the node and takes that time from its stage statistics. They light every engine of the stage, also those you have switched off, and drop at once what is to be staged later: a
+vessel with two of its five ion engines on and four satellites ahead was counted with five engines and without the satellites. A burn of four hours began 22 minutes before the node instead of 1 h 54 min.
+
+With the fix the time is counted by the engines that are lit, with their thrust limiters, and by the mass the vessel has; when their propellant does not last, the rest goes by MechJeb's stages. It agrees with the game's own
+burn time. "Burn time" in MechJeb's windows is the same number. No engine lit, or "RCS burn": MechJeb's own figure. So switch on the engines you want before you press the button. A burn that begins over a minute late is told
+of on the screen; the maneuver goes on. `BURN_TIME` in `Settings.cfg`.
+
 ## 7. Auto physics warp for maneuver nodes
 
 One global choice **Auto physics warp: off / ×2 / ×3 / ×4**, shown right under MechJeb's own "Auto-warp" checkbox in the maneuver planner and the node editor (a Harmony transpiler adds the row) and in the "Rendezvous with offset" window. It is the same value everywhere and is remembered for all vessels (`PluginData/AutoPhysicsWarp.cfg`).
@@ -258,6 +267,7 @@ Your own nodes in `UnlockTech` still come first; an empty node that the tree sho
 
 | Node / key | Default | Meaning |
 |---|---|---|
+| `BURN_TIME / Enabled` | `true` | "Execute next node" counts the burn by the lit engines and the present mass. |
 | `WARP_GUARD / Enabled` | `true` | Switch the warp guard on or off. |
 | `WARP_GUARD / SnapAcceleration` | `0.001` | When no engine is commanded to burn and the remaining thrust is below this acceleration (m/s²), the leftover throttle is set to zero. |
 | `WARP_GUARD / SettleSeconds` | `2.0` | Extra wait after the last engine stops. |
